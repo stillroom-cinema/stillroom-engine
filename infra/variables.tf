@@ -44,8 +44,9 @@ variable "worker_env_vars" {
   default = {
     ENV                = "production"
     AWS_DEFAULT_REGION = "ap-south-1"
-    AWS_BUCKET         = "stillroom"
+    AWS_BUCKET         = "stillroom-files"
     AWS_S3_ENDPOINT    = "https://s3.ap-south-1.amazonaws.com"
+    STORAGE_PROVIDER   = "gcs"
   }
 }
 
