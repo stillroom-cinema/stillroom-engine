@@ -3,15 +3,9 @@ name: Terraform-deployment
 "on":
   workflow_call:
     inputs:
-      worker_image:
+      image_tag:
         type: string
-        required: false
-
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "infra/**"
+        required: true
 
 permissions:
   contents: read
@@ -62,7 +56,7 @@ jobs:
           TF_VAR_lambda_role_name: ${{ vars.LAMBDA_ROLE_NAME }}
           TF_VAR_gcs_bucket_origins: ${{ vars.GCS_BUCKET_ORIGINS }}
           TF_VAR_gcs_terraform_bucket: ${{ vars.GCS_TERRAFORM_BUCKET }}
-          TF_VAR_worker_image: ${{ inputs.worker_image || vars.WORKER_IMAGE }}
+          TF_VAR_worker_image: ${{ format('{0}/{1}:{2}', secrets.AR_URL, secrets.IMAGE_NAME, inputs.image_tag) }}
         run: terraform -chdir=infra plan -no-color -input=false
         continue-on-error: false
 
@@ -77,5 +71,5 @@ jobs:
           TF_VAR_lambda_role_name: ${{ vars.LAMBDA_ROLE_NAME }}
           TF_VAR_gcs_bucket_origins: ${{ vars.GCS_BUCKET_ORIGINS }}
           TF_VAR_gcs_terraform_bucket: ${{ vars.GCS_TERRAFORM_BUCKET }}
-          TF_VAR_worker_image: ${{ inputs.worker_image || vars.WORKER_IMAGE }}
+          TF_VAR_worker_image: ${{ format('{0}/{1}:{2}', secrets.AR_URL, secrets.IMAGE_NAME, inputs.image_tag) }}
         run: terraform -chdir=infra apply -auto-approve -input=false
