@@ -5,6 +5,11 @@ terraform {
       version = "8.12.0"
     }
   }
+
+  backend "gcs" {
+    bucket = "stillroom-terraform-state"
+    prefix = "video-engine/prod"
+  }
 }
 
 provider "google" {

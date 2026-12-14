@@ -1,0 +1,81 @@
+name: Terraform-deployment
+
+"on":
+  workflow_call:
+    inputs:
+      worker_image:
+        type: string
+        required: false
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "infra/**"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-infra
+  cancel-in-progress: false
+
+jobs:
+  terraform-deploy:
+    name: Terraform deployment
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout reposistory
+        uses: actions/checkout@v4
+
+      - name: Google authentication
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ secrets.PROJECT_ID }}
+          service_account: ${{ secrets.SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+
+      - name: Terrform setup
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Format
+        id: fmt
+        run: terraform -chdir=infra fmt -check
+
+      - name: Terraform Init
+        id: init
+        run: terraform -chdir=infra init
+
+      - name: Terraform validate
+        id: validate
+        run: terraform -chdir=infra validate -no-color
+
+      - name: Terraform Plan
+        id: plan
+        env:
+          TF_VAR_gcp_project: ${{ secrets.PROJECT_ID }}
+          TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
+          TF_VAR_gcp_zone: ${{ vars.GCP_ZONE }}
+          TF_VAR_aws_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
+          TF_VAR_lambda_role_name: ${{ vars.LAMBDA_ROLE_NAME }}
+          TF_VAR_gcs_bucket_origins: ${{ vars.GCS_BUCKET_ORIGINS }}
+          TF_VAR_gcs_terraform_bucket: ${{ vars.GCS_TERRAFORM_BUCKET }}
+          TF_VAR_worker_image: ${{ inputs.worker_image || vars.WORKER_IMAGE }}
+        run: terraform -chdir=infra plan -no-color -input=false
+        continue-on-error: false
+
+      - name: Terraform Apply
+        id: apply
+        if: github.event_name == 'workflow_call'
+        env:
+          TF_VAR_gcp_project: ${{ secrets.PROJECT_ID }}
+          TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
+          TF_VAR_gcp_zone: ${{ vars.GCP_ZONE }}
+          TF_VAR_aws_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
+          TF_VAR_lambda_role_name: ${{ vars.LAMBDA_ROLE_NAME }}
+          TF_VAR_gcs_bucket_origins: ${{ vars.GCS_BUCKET_ORIGINS }}
+          TF_VAR_gcs_terraform_bucket: ${{ vars.GCS_TERRAFORM_BUCKET }}
+          TF_VAR_worker_image: ${{ inputs.worker_image || vars.WORKER_IMAGE }}
+        run: terraform -chdir=infra apply -auto-approve -input=false

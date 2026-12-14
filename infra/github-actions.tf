@@ -58,3 +58,28 @@ resource "google_service_account_iam_member" "github-iam-binding" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github-pool.name}/attribute.repository/sudarshana133/video-engine"
   service_account_id = google_service_account.github-ci.name
 }
+
+# TERRAFORM DEPLOYMENT BUCKET
+resource "google_storage_bucket_iam_member" "tf-deployment" {
+  bucket = google_storage_bucket.terraform-storage.name
+  role   = "roles/storage.objectAdmin"
+  member = google_service_account.github-ci.member
+}
+
+locals {
+  github_ci_roles = [
+    "roles/editor",
+    "roles/resourcemanager.projectIamAdmin",
+    "roles/iam.workloadIdentityPoolAdmin",
+    "roles/secretmanager.admin",
+    "roles/run.admin",
+    "roles/storage.admin",
+  ]
+}
+
+resource "google_project_iam_member" "github_ci_project_roles" {
+  for_each = toset(local.github_ci_roles)
+  project  = var.gcp_project
+  role     = each.value
+  member   = google_service_account.github-ci.member
+}

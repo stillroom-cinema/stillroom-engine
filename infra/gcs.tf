@@ -27,3 +27,31 @@ resource "google_storage_bucket_iam_member" "stillroom_worker_access" {
   role   = "roles/storage.objectAdmin"
   member = google_service_account.video-worker-runtime.member
 }
+
+# Bucket for tf deployment via github  actions
+resource "google_storage_bucket" "terraform-storage" {
+  name                        = var.gcs_terraform_bucket
+  location                    = var.gcp_region
+  uniform_bucket_level_access = true
+  project                     = var.gcp_project
+
+  public_access_prevention = "enforced"
+
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+
+    condition {
+      num_newer_versions = 10
+    }
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}

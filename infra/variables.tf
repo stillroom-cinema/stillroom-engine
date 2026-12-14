@@ -69,3 +69,9 @@ variable "gcs_bucket_origins" {
   type        = list(string)
   description = "GCS bucket origins"
 }
+
+variable "gcs_terraform_bucket" {
+  type        = string
+  description = "Bucket name of terraform deployment"
+  default     = "stillroom-terraform-state"
+}
