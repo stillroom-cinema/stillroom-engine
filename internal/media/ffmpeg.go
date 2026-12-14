@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -39,9 +40,10 @@ var DefaultProfiles = []HLSProfile{
 
 func getProfilesForVideo(videoHeight int) []HLSProfile {
 	var profiles []HLSProfile
-	for _, profile := range DefaultProfiles {
+	for _, profile := range slices.Backward(DefaultProfiles) {
 		if videoHeight >= profile.Height {
 			profiles = append(profiles, profile)
+			return profiles
 		}
 	}
 	if len(profiles) == 0 {

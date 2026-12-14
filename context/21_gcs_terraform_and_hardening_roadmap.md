@@ -1,6 +1,22 @@
 # Roadmap: Terraform IaC → GCS (`us-central1`) Migration → Phase 4/5 Hardening
 
-This roadmap captures the next stages after our initial `asia-south1` Cloud Run + AWS Lambda production smoke test.
+## Current Live State & Handoff Context (Dec 14, 2026)
+
+- **GCP Project:** `video-worker-prod-517319` (project number `304393630497`), all regional resources in **`us-central1`**:
+  - **GCS Bucket:** `stillroom-files` (`us-central1`, Always Free 5 GB + 100 GB/mo egress, CORS enabled, 3-day auto-delete lifecycle rule).
+  - **Artifact Registry:** `us-central1-docker.pkg.dev/video-worker-prod-517319/video-engine` (3-version / 4-day cleanup policy).
+  - **Cloud Run Job:** `video-worker` (`us-central1`, `tasks=1`, `parallelism=1`, `max_retries=0`, `4Gi` RAM, `STORAGE_PROVIDER=gcs`, `AWS_BUCKET=stillroom-files`, SA `video-worker-runtime`).
+- **Storage & CDN Architecture (Verified E2E):**
+  - **`cmd/worker`:** Native `internal/storage/gcs` (`cloud.google.com/go/storage`) using `video-worker-runtime` SA (no HMAC keys needed).
+  - **`cmd/api`:** Uses `internal/storage/s3` pointed at `https://storage.googleapis.com` with `api-storage` HMAC keys for multipart uploads.
+  - **Playback CDN:** Cloudflare Worker in `deploy/cdn-worker/` (`stillroom-cdn`, `aws4fetch` SigV4) proxies `/hls/*` from private `stillroom-files` using `cdn-reader` (`roles/storage.objectViewer`) HMAC keys.
+- **AWS Lambda Dispatcher:** `video-worker-dispatcher` (`ap-south-1`, `arm64`, `ENV=production`, `GCP_REGION=us-central1`) authenticates to GCP via `aws-oidc-pool` / `aws-provider` WIF (`build/gcp-wif-config.json`).
+- **Terraform (`infra/`):** `main.tf`, `variables.tf`, `outputs.tf`, `github-actions.tf`, `cloudrun.tf`, `lambda.tf`, `gcs.tf` (local state in `infra/terraform.tfstate`).
+- **Next Session Priorities:**
+  1. Test a 3–4 GB movie (bump `worker_run_job` memory to `8Gi`–`16Gi` in `infra/cloudrun.tf`).
+  2. Clean up unused `worker-s3-access-key` / `worker-s3-secret-key` secrets & unused `storage_provider` variable in `infra/`.
+  3. Complete **Stage 4** (Phase 4 & 5 reliability: retryable backoff + `os.Exit(1)` in `cmd/worker/main.go`, `RecoverExpiredJobs` + `CountEligibleJobs` in `job_repo.go`, partial indexes, and `cmd/recovery` + EventBridge Scheduler).
+  4. Optional **Stage 1.3**: Move `terraform.tfstate` to a `backend "gcs"` bucket + GitHub Actions CI/CD.
 
 ---
 
@@ -52,11 +68,11 @@ This roadmap captures the next stages after our initial `asia-south1` Cloud Run 
 - [x] Provision `api-storage` (HMAC for `cmd/api` multipart uploads via `https://storage.googleapis.com`) and `cdn-reader` (read-only HMAC for Cloudflare Worker).
 - [x] Scaffold Cloudflare Worker CDN proxy (`deploy/cdn-worker/`) to serve `/hls/*` from private `stillroom-files` using SigV4 (`aws4fetch`).
 - [x] Update GitHub Actions / Cloud Run Job region to `us-central1` and update Lambda env `GCP_REGION=us-central1`.
-- [ ] Deploy `deploy/cdn-worker/` (`wrangler secret put` + `wrangler deploy`), update `cmd/api` env (`AWS_S3_ENDPOINT`, `AWS_BUCKET`, `AWS_CDN_BASE_URL`, `api-storage` HMAC keys), and apply new `worker_image` digest in `infra/terraform.tfvars`.
+- [x] Deploy `deploy/cdn-worker/` (`wrangler secret put` + `wrangler deploy`), update `cmd/api` env (`AWS_S3_ENDPOINT`, `AWS_BUCKET`, `AWS_CDN_BASE_URL`, `api-storage` HMAC keys), and apply new `worker_image` digest in `infra/terraform.tfvars`.
 
 ### 2.3 Verify with 720p & Large (3–4 GB) Video Tests
 
-- [ ] Test [test1_720p.mp4](file:///Users/sudarshanavsharma/Desktop/Test%20video%20engine/test1_720p.mp4) end-to-end: API → Lambda → `us-central1` Cloud Run → `us-central1` GCS → Cloudflare Worker playback → delete.
+- [x] Test end-to-end on `us-central1` GCS + Cloudflare Worker: API → Lambda → `us-central1` Cloud Run → `stillroom-files` → Cloudflare Worker playback.
 - [ ] Test a 3–4 GB movie with `--memory=8Gi` or `16Gi` and verify peak memory/runtime and smooth HLS playback from India.
 
 ---

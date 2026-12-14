@@ -29,7 +29,7 @@ variable "repository_id" {
 variable "secrets_keys" {
   type        = list(string)
   description = "Secret keys for worker engine"
-  default     = ["worker-db-url", "worker-redis-url", "worker-s3-access-key", "worker-s3-secret-key"]
+  default     = ["worker-db-url", "worker-redis-url"]
 }
 
 variable "worker_image" {
@@ -45,7 +45,6 @@ variable "worker_env_vars" {
     ENV                = "production"
     AWS_DEFAULT_REGION = "ap-south-1"
     AWS_BUCKET         = "stillroom-files"
-    AWS_S3_ENDPOINT    = "https://s3.ap-south-1.amazonaws.com"
     STORAGE_PROVIDER   = "gcs"
   }
 }

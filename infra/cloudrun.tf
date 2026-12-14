@@ -27,10 +27,8 @@ resource "google_secret_manager_secret_iam_member" "worker_secret_access" {
 
 locals {
   worker_secret_env_map = {
-    DB_URL                   = "worker-db-url"
-    REDIS_URL                = "worker-redis-url"
-    AWS_S3_ACCESS_KEY_ID     = "worker-s3-access-key"
-    AWS_S3_SECRET_ACCESS_KEY = "worker-s3-secret-key"
+    DB_URL    = "worker-db-url"
+    REDIS_URL = "worker-redis-url"
   }
 }
 
@@ -51,7 +49,7 @@ resource "google_cloud_run_v2_job" "worker_run_job" {
     template {
       service_account = google_service_account.video-worker-runtime.email
       max_retries     = 0
-      timeout         = "1800s"
+      timeout         = "7200s"
       containers {
         image = var.worker_image
 
@@ -78,8 +76,8 @@ resource "google_cloud_run_v2_job" "worker_run_job" {
 
         resources {
           limits = {
-            cpu    = "2"
-            memory = "4Gi"
+            cpu    = "8"
+            memory = "16Gi"
           }
         }
       }
