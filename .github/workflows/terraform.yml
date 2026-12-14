@@ -62,7 +62,7 @@ jobs:
 
       - name: Terraform Apply
         id: apply
-        if: github.event_name == 'workflow_call'
+        if: github.ref == 'refs/heads/main'
         env:
           TF_VAR_gcp_project: ${{ secrets.PROJECT_ID }}
           TF_VAR_gcp_region: ${{ vars.GCP_REGION }}
