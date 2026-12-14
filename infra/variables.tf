@@ -17,7 +17,7 @@ variable "gcp_zone" {
 
 variable "services" {
   type    = list(string)
-  default = ["run.googleapis.com", "artifactregistry.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com", "secretmanager.googleapis.com"]
+  default = ["run.googleapis.com", "artifactregistry.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com", "secretmanager.googleapis.com", "cloudresourcemanager.googleapis.com"]
 }
 
 variable "repository_id" {
