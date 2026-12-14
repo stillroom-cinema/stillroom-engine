@@ -18,6 +18,8 @@ import (
 	"github.com/sudarshana133/video-engine/internal/logger"
 	"github.com/sudarshana133/video-engine/internal/media"
 	"github.com/sudarshana133/video-engine/internal/repository/postgres"
+	"github.com/sudarshana133/video-engine/internal/storage"
+	"github.com/sudarshana133/video-engine/internal/storage/gcs"
 	"github.com/sudarshana133/video-engine/internal/storage/s3"
 	"github.com/sudarshana133/video-engine/internal/types"
 )
@@ -134,12 +136,27 @@ func main() {
 	logger := logger.NewLogger(cfg.Env)
 	slog.SetDefault(logger)
 
-	s3Client, err := s3.NewS3Client(context.Background(), cfg.Aws)
-	if err != nil {
-		logger.Error("Failed to create s3 client", "error", err)
+	var storageRepo storage.StorageRepository
+	switch cfg.StorageProvider {
+	case config.GCS:
+		gcsClient, err := gcs.NewGcsClient(context.Background())
+		if err != nil {
+			logger.Error("Failed to create gcs client", "error", err)
+			os.Exit(1)
+		}
+		defer gcsClient.Close()
+		storageRepo = gcs.NewStorageRepository(gcsClient, cfg.Aws.Bucket, logger)
+	case config.S3:
+		s3Client, err := s3.NewS3Client(context.Background(), cfg.Aws)
+		if err != nil {
+			logger.Error("Failed to create s3 client", "error", err)
+			os.Exit(1)
+		}
+		storageRepo = s3.NewStorageRepository(s3Client, cfg.Aws.Bucket)
+	default:
+		logger.Error("Unsupported storage provider", "provider", cfg.StorageProvider)
 		os.Exit(1)
 	}
-	storageRepo := s3.NewStorageRepository(s3Client, cfg.Aws.Bucket)
 	mediaRepo := media.NewMedia(storageRepo)
 
 	// Get DB

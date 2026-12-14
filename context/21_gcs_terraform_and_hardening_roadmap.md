@@ -4,29 +4,34 @@ This roadmap captures the next stages after our initial `asia-south1` Cloud Run 
 
 ---
 
-## Stage 1 — Learn Terraform & Move GCP Setup into IaC (`infra/terraform/`)
+## Stage 1 — Learn Terraform & Move GCP Setup into IaC (`infra/`)
 
 ### 1.1 Learn the Core Concepts
 
-- [ ] Complete [Terraform Get Started — Google Cloud](https://developer.hashicorp.com/terraform/tutorials/gcp-get-started).
-- [ ] Read the 4 core language docs:
-  - [Resources & Providers](https://developer.hashicorp.com/terraform/language/resources/syntax)
-  - [State & Remote Backends](https://developer.hashicorp.com/terraform/language/state)
-  - [Input Variables & Outputs](https://developer.hashicorp.com/terraform/language/values)
-  - [Import Blocks](https://developer.hashicorp.com/terraform/language/import)
+- [x] Complete [Terraform Get Started — Google Cloud](https://developer.hashicorp.com/terraform/tutorials/gcp-get-started) (bucket, variables, `for_each`, `depends_on`, `destroy`).
+- [x] Read and apply core language concepts (`variables`, `outputs`, `dynamic` blocks, `locals`).
 
-### 1.2 Initialize `infra/terraform/` & Clean Up / Re-provision via `tf`
+### 1.2 Initialize `infra/` & Provision `video-worker-prod-517319` via `tf`
 
-- [x] Create `infra/terraform/` (keep `*.tfstate*` and `*.tfvars` gitignored, or configure a remote GCS state bucket).
+- [x] Create `infra/` (`main.tf`, `variables.tf`, `outputs.tf`, `github-actions.tf`, `cloudrun.tf`, `lambda.tf`, `gcs.tf`; keep `*.tfstate*` and `*.tfvars` gitignored).
 - [x] Define the GCP project resources declaratively:
-  - Enabled APIs (`run`, `artifactregistry`, `iam`, `iamcredentials`, `sts`, `secretmanager`, `storage`)
-  - Artifact Registry Docker repository + 3-version cleanup policy
-  - Secret Manager secret resources (`worker-db-url`, `worker-redis-url`, `worker-s3-access-key` / GCS creds) — **values added manually/out-of-band, never in `.tf` files**
-  - Worker runtime Service Account (`video-worker-runtime`) + least-privilege IAM
-  - Cloud Run Job (`video-worker`, `tasks=1`, `parallelism=1`, `max_retries=0`, `8Gi`–`16Gi` RAM for 3–4 GB files)
-  - AWS-to-GCP Workload Identity Federation (`aws-pool`, `aws-lambda`, `lambda-dispatcher` + `roles/run.invoker`)
-  - GitHub Actions CI WIF (`github-pool`, `github-provider`, `github-ci` + `roles/artifactregistry.writer`)
-- [x] Practice `terraform import` on existing resources **or** clean up the manual `asia-south1` test resources and run `terraform init` → `terraform plan` → `terraform apply` cleanly into `us-central1`.
+  - Enabled APIs (`run`, `artifactregistry`, `iam`, `iamcredentials`, `sts`, `secretmanager`)
+  - Artifact Registry Docker repository (`video-engine`) + 3-version / 4-day cleanup policy
+  - Secret Manager secret resources (`worker-db-url`, `worker-redis-url`, `worker-s3-access-key`, `worker-s3-secret-key`) — **values added manually/out-of-band, never in `.tf` files**
+  - Worker runtime Service Account (`video-worker-runtime`) + least-privilege Secret Manager IAM
+  - Cloud Run Job (`video-worker`, `tasks=1`, `parallelism=1`, `max_retries=0`, `4Gi` RAM)
+  - AWS-to-GCP Workload Identity Federation (`aws-oidc-pool`, `aws-provider`, `lambda` SA + `roles/run.invoker`)
+  - GitHub Actions CI WIF (`github-oidc-pool`, `github-provider`, `github-ci` + `roles/artifactregistry.writer`)
+- [x] Clean up manual `asia-south1` resources, apply `infra/` cleanly, rebuild `build/dispatcher.zip`, and verify full UI upload → Lambda → Cloud Run → B2 → Postgres `COMPLETED`.
+
+### 1.3 Move Terraform into GitHub Actions CI/CD (Future)
+
+- [ ] **Move `terraform.tfstate` off your Mac into a GCS Remote Backend:**
+  - Add a `backend "gcs"` block in [infra/main.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/main.tf) pointing to a dedicated GCS bucket (with versioning enabled) so both your Mac and CI share one state file.
+- [ ] **Pass `terraform.tfvars` values via GitHub Secrets/Vars:**
+  - Use `TF_VAR_*` environment variables in the workflow (e.g., `TF_VAR_aws_account_id`, `TF_VAR_gcp_project`, `TF_VAR_lambda_role_name`) since `*.tfvars` stays out of Git.
+- [ ] **Grant `github-ci` Terraform permissions & add a workflow:**
+  - Give `github-ci` permission to manage those GCP resources, then run `terraform plan` on Pull Requests and `terraform apply -auto-approve` on merge to `main`.
 
 ---
 
@@ -37,27 +42,30 @@ This roadmap captures the next stages after our initial `asia-south1` Cloud Run 
 
 ### 2.1 Provision Bucket & Safety Lifecycle (via Terraform)
 
-- [ ] Create GCS bucket in `us-central1` (Uniform bucket-level access).
-- [ ] Add a **GCS Lifecycle Rule** to auto-delete objects older than 1–2 days (safety net so aborted uploads or missed deletes never push storage past the 5 GB free tier).
-- [ ] Grant `video-worker-runtime` `roles/storage.objectAdmin` scoped **only** to that bucket.
+- [x] Create GCS bucket (`stillroom-files`, Uniform bucket-level access) with CORS (`ETag`, `Range`, `PUT`/`GET`) and 3-day auto-delete lifecycle rule in [infra/gcs.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/gcs.tf).
+- [x] Grant `video-worker-runtime` `roles/storage.objectAdmin` scoped **only** to `stillroom-files`.
+- [x] Switch `gcp_region` in `infra/terraform.tfvars` from `asia-south1` to **`us-central1`** (bump to `8Gi`–`16Gi` RAM before 3–4 GB movie tests).
 
-### 2.2 Storage Integration (`internal/storage/`)
+### 2.2 Storage Integration (`internal/storage/`) & Cloudflare CDN Proxy
 
-- [ ] **Option A (Minimal change):** Test `internal/storage/s3` against GCS S3-compatible XML endpoint (`https://storage.googleapis.com`) using HMAC keys (check `RequestChecksumCalculationWhenRequired` compatibility with `aws-sdk-go-v2`).
-- [ ] **Option B (Cleaner long-term):** Implement `internal/storage/gcs` satisfying `storage.StorageRepository` using `cloud.google.com/go/storage` (uses Cloud Run's `video-worker-runtime` Service Account natively with zero HMAC keys).
-- [ ] Update GitHub Actions / Cloud Run Job region to `us-central1` and update Lambda env `GCP_REGION=us-central1`.
+- [x] Implement native `internal/storage/gcs` (`cloud.google.com/go/storage`) for `cmd/worker`, wired via `STORAGE_PROVIDER=gcs` in `internal/config/worker_config.go` and `cmd/worker/main.go`.
+- [x] Provision `api-storage` (HMAC for `cmd/api` multipart uploads via `https://storage.googleapis.com`) and `cdn-reader` (read-only HMAC for Cloudflare Worker).
+- [x] Scaffold Cloudflare Worker CDN proxy (`deploy/cdn-worker/`) to serve `/hls/*` from private `stillroom-files` using SigV4 (`aws4fetch`).
+- [x] Update GitHub Actions / Cloud Run Job region to `us-central1` and update Lambda env `GCP_REGION=us-central1`.
+- [ ] Deploy `deploy/cdn-worker/` (`wrangler secret put` + `wrangler deploy`), update `cmd/api` env (`AWS_S3_ENDPOINT`, `AWS_BUCKET`, `AWS_CDN_BASE_URL`, `api-storage` HMAC keys), and apply new `worker_image` digest in `infra/terraform.tfvars`.
 
 ### 2.3 Verify with 720p & Large (3–4 GB) Video Tests
 
-- [ ] Test [test1_720p.mp4](file:///Users/sudarshanavsharma/Desktop/Test%20video%20engine/test1_720p.mp4) end-to-end: API → Lambda → `us-central1` Cloud Run → `us-central1` GCS → playback → delete.
+- [ ] Test [test1_720p.mp4](file:///Users/sudarshanavsharma/Desktop/Test%20video%20engine/test1_720p.mp4) end-to-end: API → Lambda → `us-central1` Cloud Run → `us-central1` GCS → Cloudflare Worker playback → delete.
 - [ ] Test a 3–4 GB movie with `--memory=8Gi` or `16Gi` and verify peak memory/runtime and smooth HLS playback from India.
 
 ---
 
 ## Stage 3 — Clean Up Retired Resources
 
-- [ ] Remove retired `asia-south1` Cloud Run Job, old Artifact Registry images/repo, and any unused Backblaze B2 / old secrets once `us-central1` is verified.
-- [ ] Verify GCP Spend Cap / Budget Alert is updated to cover `us-central1` Cloud Run + GCS.
+- [x] Remove retired `asia-south1` Cloud Run Job and Artifact Registry repository.
+- [ ] Remove any unused Backblaze B2 / S3 worker secrets once `us-central1` GCS E2E is verified.
+- [ ] Verify GCP Spend Cap / Budget Alert covers `us-central1` Cloud Run + GCS.
 
 ---
 

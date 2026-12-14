@@ -11,3 +11,5 @@ build
 context
 notes
 infra
+node_modules
+deploy

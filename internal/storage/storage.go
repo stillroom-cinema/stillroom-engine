@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"io/fs"
+	"path/filepath"
 	"time"
 
 	"github.com/sudarshana133/video-engine/internal/types"
@@ -23,4 +25,50 @@ type StorageRepository interface {
 	CompleteMultiPartUpload(ctx context.Context, uploadId string, key string, parts []types.CompletePart) error
 	DeleteObject(ctx context.Context, key string) error
 	DeleteObjects(ctx context.Context, prefix string) error
+}
+
+func GetFilePaths(localDir string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(localDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		files = append(files, path)
+		return err
+	})
+
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+/*
+Gets file content type,cache control
+*/
+func GetFileTypeAndCacheControl(path string) (string, string) {
+	contentType := "video/mp4"
+	switch filepath.Ext(path) {
+	case ".m3u8":
+		contentType = "text/plain"
+	case ".ts":
+		contentType = "video/mp4"
+	case ".jpg", ".jpeg":
+		contentType = "image/jpeg"
+	}
+
+	var cacheControl string
+	switch filepath.Ext(path) {
+	case ".ts":
+		cacheControl = "public, max-age=604800, immutable" // 7 days (immutable segments)
+	case ".m3u8":
+		cacheControl = "public, max-age=3600" // 1 hour (VOD playlists)
+	case ".jpg", ".jpeg":
+		cacheControl = "public, max-age=86400" // 1 day (posters)
+	}
+	return contentType, cacheControl
 }
