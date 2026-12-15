@@ -8,7 +8,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/sudarshana133/video-engine/internal/config"
+	"github.com/stillroom-cinema/stillroom-engine/internal/config"
 )
 
 func main() {

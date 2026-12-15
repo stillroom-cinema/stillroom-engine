@@ -1,4 +1,4 @@
-module github.com/sudarshana133/video-engine
+module github.com/stillroom-cinema/stillroom-engine
 
 go 1.26.0
 

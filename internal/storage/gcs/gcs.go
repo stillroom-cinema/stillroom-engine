@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	stg "github.com/sudarshana133/video-engine/internal/storage"
-	"github.com/sudarshana133/video-engine/internal/types"
+	stg "github.com/stillroom-cinema/stillroom-engine/internal/storage"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 	"google.golang.org/api/iterator"
 )
 

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type HealthService struct {

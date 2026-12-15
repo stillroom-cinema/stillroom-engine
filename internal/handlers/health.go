@@ -3,8 +3,8 @@ package handlers
 import (
 	"net/http"
 
-	"github.com/sudarshana133/video-engine/internal/service"
-	"github.com/sudarshana133/video-engine/internal/utils/response"
+	"github.com/stillroom-cinema/stillroom-engine/internal/service"
+	"github.com/stillroom-cinema/stillroom-engine/internal/utils/response"
 )
 
 type HealthHandler struct {

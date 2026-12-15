@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
-	"github.com/sudarshana133/video-engine/internal/config"
-	"github.com/sudarshana133/video-engine/internal/dispatcher"
-	"github.com/sudarshana133/video-engine/internal/logger"
+	"github.com/stillroom-cinema/stillroom-engine/internal/config"
+	"github.com/stillroom-cinema/stillroom-engine/internal/dispatcher"
+	"github.com/stillroom-cinema/stillroom-engine/internal/logger"
 )
 
 type WakeEvent struct {

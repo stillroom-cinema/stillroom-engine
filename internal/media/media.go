@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sudarshana133/video-engine/internal/storage"
+	"github.com/stillroom-cinema/stillroom-engine/internal/storage"
 )
 
 type Media struct {

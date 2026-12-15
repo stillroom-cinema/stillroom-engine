@@ -10,16 +10,16 @@ import (
 	"time"
 
 	"github.com/rs/cors"
-	"github.com/sudarshana133/video-engine/internal/cache/redis"
-	"github.com/sudarshana133/video-engine/internal/config"
-	"github.com/sudarshana133/video-engine/internal/db"
-	"github.com/sudarshana133/video-engine/internal/dispatcher/lambda"
-	"github.com/sudarshana133/video-engine/internal/handlers"
-	"github.com/sudarshana133/video-engine/internal/logger"
-	"github.com/sudarshana133/video-engine/internal/middleware"
-	"github.com/sudarshana133/video-engine/internal/repository/postgres"
-	"github.com/sudarshana133/video-engine/internal/service"
-	"github.com/sudarshana133/video-engine/internal/storage/s3"
+	"github.com/stillroom-cinema/stillroom-engine/internal/cache/redis"
+	"github.com/stillroom-cinema/stillroom-engine/internal/config"
+	"github.com/stillroom-cinema/stillroom-engine/internal/db"
+	"github.com/stillroom-cinema/stillroom-engine/internal/dispatcher/lambda"
+	"github.com/stillroom-cinema/stillroom-engine/internal/handlers"
+	"github.com/stillroom-cinema/stillroom-engine/internal/logger"
+	"github.com/stillroom-cinema/stillroom-engine/internal/middleware"
+	"github.com/stillroom-cinema/stillroom-engine/internal/repository/postgres"
+	"github.com/stillroom-cinema/stillroom-engine/internal/service"
+	"github.com/stillroom-cinema/stillroom-engine/internal/storage/s3"
 )
 
 func main() {

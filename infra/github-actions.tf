@@ -40,7 +40,7 @@ resource "google_iam_workload_identity_pool_provider" "github-provider" {
   workload_identity_pool_provider_id = "github-provider"
   display_name                       = "GitHub Provider"
 
-  attribute_condition = "assertion.repository == 'sudarshana133/video-engine'"
+  attribute_condition = "assertion.repository == '${var.github_repo}'"
   attribute_mapping = {
     "google.subject"       = "assertion.sub"
     "attribute.actor"      = "assertion.actor"
@@ -55,7 +55,7 @@ resource "google_iam_workload_identity_pool_provider" "github-provider" {
 
 resource "google_service_account_iam_member" "github-iam-binding" {
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github-pool.name}/attribute.repository/sudarshana133/video-engine"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github-pool.name}/attribute.repository/${var.github_repo}"
   service_account_id = google_service_account.github-ci.name
 }
 

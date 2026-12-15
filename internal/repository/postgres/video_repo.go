@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type VideoRepository struct {

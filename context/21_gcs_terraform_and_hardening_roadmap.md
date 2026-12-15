@@ -5,18 +5,16 @@
 - **GCP Project:** `video-worker-prod-517319` (project number `304393630497`), all regional resources in **`us-central1`**:
   - **GCS Bucket:** `stillroom-files` (`us-central1`, Always Free 5 GB + 100 GB/mo egress, CORS enabled, 3-day auto-delete lifecycle rule).
   - **Artifact Registry:** `us-central1-docker.pkg.dev/video-worker-prod-517319/video-engine` (3-version / 4-day cleanup policy).
-  - **Cloud Run Job:** `video-worker` (`us-central1`, `tasks=1`, `parallelism=1`, `max_retries=0`, `4Gi` RAM, `STORAGE_PROVIDER=gcs`, `AWS_BUCKET=stillroom-files`, SA `video-worker-runtime`).
+  - **Cloud Run Job:** `video-worker` (`us-central1`, `tasks=1`, `parallelism=1`, `max_retries=0`, `8` CPUs, `16Gi` RAM, `7200s` timeout, `STORAGE_PROVIDER=gcs`, `AWS_BUCKET=stillroom-files`, SA `video-worker-runtime`).
+  - **Transcoding (`internal/media/ffmpeg.go`):** Single-resolution HLS (`1080p` if source height >= 1080, else `720p`).
 - **Storage & CDN Architecture (Verified E2E):**
   - **`cmd/worker`:** Native `internal/storage/gcs` (`cloud.google.com/go/storage`) using `video-worker-runtime` SA (no HMAC keys needed).
   - **`cmd/api`:** Uses `internal/storage/s3` pointed at `https://storage.googleapis.com` with `api-storage` HMAC keys for multipart uploads.
   - **Playback CDN:** Cloudflare Worker in `deploy/cdn-worker/` (`stillroom-cdn`, `aws4fetch` SigV4) proxies `/hls/*` from private `stillroom-files` using `cdn-reader` (`roles/storage.objectViewer`) HMAC keys.
 - **AWS Lambda Dispatcher:** `video-worker-dispatcher` (`ap-south-1`, `arm64`, `ENV=production`, `GCP_REGION=us-central1`) authenticates to GCP via `aws-oidc-pool` / `aws-provider` WIF (`build/gcp-wif-config.json`).
-- **Terraform (`infra/`):** `main.tf`, `variables.tf`, `outputs.tf`, `github-actions.tf`, `cloudrun.tf`, `lambda.tf`, `gcs.tf` (local state in `infra/terraform.tfstate`).
+- **Terraform (`infra/`) & CI/CD:** `main.tf`, `variables.tf`, `outputs.tf`, `github-actions.tf`, `cloudrun.tf`, `lambda.tf`, `gcs.tf` with remote state in `gs://stillroom-terraform-state/video-engine/prod` (versioned, `prevent_destroy = true`), deployed automatically on `push` to `main` via `.github/workflows/build-worker.yml` → `.github/workflows/terraform.yml` (`workflow_call`).
 - **Next Session Priorities:**
-  1. Test a 3–4 GB movie (bump `worker_run_job` memory to `8Gi`–`16Gi` in `infra/cloudrun.tf`).
-  2. Clean up unused `worker-s3-access-key` / `worker-s3-secret-key` secrets & unused `storage_provider` variable in `infra/`.
-  3. Complete **Stage 4** (Phase 4 & 5 reliability: retryable backoff + `os.Exit(1)` in `cmd/worker/main.go`, `RecoverExpiredJobs` + `CountEligibleJobs` in `job_repo.go`, partial indexes, and `cmd/recovery` + EventBridge Scheduler).
-  4. Optional **Stage 1.3**: Move `terraform.tfstate` to a `backend "gcs"` bucket + GitHub Actions CI/CD.
+  1. Complete **Stage 4** (Phase 4 & 5 reliability: retryable backoff + `os.Exit(1)` in `cmd/worker/main.go`, tail `ffmpeg` error output in `internal/media/ffmpeg.go`, `RecoverExpiredJobs` + `CountEligibleJobs` in `job_repo.go`, partial indexes, and `cmd/recovery` + EventBridge Scheduler).
 
 ---
 
@@ -40,14 +38,14 @@
   - GitHub Actions CI WIF (`github-oidc-pool`, `github-provider`, `github-ci` + `roles/artifactregistry.writer`)
 - [x] Clean up manual `asia-south1` resources, apply `infra/` cleanly, rebuild `build/dispatcher.zip`, and verify full UI upload → Lambda → Cloud Run → B2 → Postgres `COMPLETED`.
 
-### 1.3 Move Terraform into GitHub Actions CI/CD (Future)
+### 1.3 Move Terraform into GitHub Actions CI/CD
 
-- [ ] **Move `terraform.tfstate` off your Mac into a GCS Remote Backend:**
-  - Add a `backend "gcs"` block in [infra/main.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/main.tf) pointing to a dedicated GCS bucket (with versioning enabled) so both your Mac and CI share one state file.
-- [ ] **Pass `terraform.tfvars` values via GitHub Secrets/Vars:**
-  - Use `TF_VAR_*` environment variables in the workflow (e.g., `TF_VAR_aws_account_id`, `TF_VAR_gcp_project`, `TF_VAR_lambda_role_name`) since `*.tfvars` stays out of Git.
-- [ ] **Grant `github-ci` Terraform permissions & add a workflow:**
-  - Give `github-ci` permission to manage those GCP resources, then run `terraform plan` on Pull Requests and `terraform apply -auto-approve` on merge to `main`.
+- [x] **Move `terraform.tfstate` off your Mac into a GCS Remote Backend:**
+  - Created `stillroom-terraform-state` (`us-central1`, versioned, `num_newer_versions = 10` lifecycle, `prevent_destroy = true`), added `backend "gcs"` (`prefix = "video-engine/prod"`) in [infra/main.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/main.tf), migrated state, and deleted local `infra/terraform.tfstate*`.
+- [x] **Pass `terraform.tfvars` values via GitHub Secrets/Vars:**
+  - Passed `TF_VAR_*` environment variables in `.github/workflows/terraform.yml` (`GCP_REGION`, `GCP_ZONE`, `LAMBDA_ROLE_NAME`, `GCS_BUCKET_ORIGINS`, `GCS_TERRAFORM_BUCKET`, `AWS_ACCOUNT_ID`, `PROJECT_ID`, and `image_tag` from `build-worker.yml`).
+- [x] **Grant `github-ci` Terraform permissions & add a workflow:**
+  - Granted `github-ci` `roles/storage.objectAdmin` on `stillroom-terraform-state` plus project roles (`editor`, `resourcemanager.projectIamAdmin`, `iam.workloadIdentityPoolAdmin`, `secretmanager.admin`, `run.admin`, `storage.admin`), enabled `cloudresourcemanager.googleapis.com`, and wired `.github/workflows/build-worker.yml` → `.github/workflows/terraform.yml` (`workflow_call`) on `push` to `main`.
 
 ---
 
@@ -73,15 +71,15 @@
 ### 2.3 Verify with 720p & Large (3–4 GB) Video Tests
 
 - [x] Test end-to-end on `us-central1` GCS + Cloudflare Worker: API → Lambda → `us-central1` Cloud Run → `stillroom-files` → Cloudflare Worker playback.
-- [ ] Test a 3–4 GB movie with `--memory=8Gi` or `16Gi` and verify peak memory/runtime and smooth HLS playback from India.
+- [x] Test a 3–4 GB movie with `16Gi` RAM / `8` CPUs / `7200s` timeout and single-resolution 1080p HLS (`video-worker-vgtrj`: 2h27m movie downloaded 3.5 GB in 25.7s, transcoded in 1h16m43s, uploaded HLS in 1m41s, total 1h19m28s, `COMPLETED`).
 
 ---
 
 ## Stage 3 — Clean Up Retired Resources
 
 - [x] Remove retired `asia-south1` Cloud Run Job and Artifact Registry repository.
-- [ ] Remove any unused Backblaze B2 / S3 worker secrets once `us-central1` GCS E2E is verified.
-- [ ] Verify GCP Spend Cap / Budget Alert covers `us-central1` Cloud Run + GCS.
+- [x] Remove unused `worker-s3-access-key` / `worker-s3-secret-key` Secret Manager secrets & S3 env vars from `infra/cloudrun.tf` and `infra/variables.tf`.
+- [x] Verify GCP Budget / Billing covers `us-central1` Cloud Run + GCS (verified ₹0.00 net cost, ₹0.00 gross on GCS/AR/Secrets/Logging).
 
 ---
 

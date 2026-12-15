@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type JobRepository struct {

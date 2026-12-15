@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/sudarshana133/video-engine/internal/utils/response"
+	"github.com/stillroom-cinema/stillroom-engine/internal/utils/response"
 )
 
 // contextKey is an unexported custom type to avoid context key collisions

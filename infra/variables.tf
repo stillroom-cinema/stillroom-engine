@@ -75,3 +75,9 @@ variable "gcs_terraform_bucket" {
   description = "Bucket name of terraform deployment"
   default     = "stillroom-terraform-state"
 }
+
+variable "github_repo" {
+  type        = string
+  description = "GitHub repository in owner/repo format for WIF OIDC trust"
+  default     = "stillroom-cinema/stillroom-engine"
+}

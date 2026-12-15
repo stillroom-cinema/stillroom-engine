@@ -8,10 +8,10 @@ import (
 	"net/http"
 
 	"github.com/go-playground/validator/v10"
-	"github.com/sudarshana133/video-engine/internal/middleware"
-	"github.com/sudarshana133/video-engine/internal/service"
-	"github.com/sudarshana133/video-engine/internal/types"
-	"github.com/sudarshana133/video-engine/internal/utils/response"
+	"github.com/stillroom-cinema/stillroom-engine/internal/middleware"
+	"github.com/stillroom-cinema/stillroom-engine/internal/service"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/utils/response"
 )
 
 type AuthHandler struct {

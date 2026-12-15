@@ -7,13 +7,13 @@ import (
 	"math"
 	"time"
 
-	"github.com/sudarshana133/video-engine/internal/cache"
-	"github.com/sudarshana133/video-engine/internal/constants"
-	"github.com/sudarshana133/video-engine/internal/dispatcher"
-	"github.com/sudarshana133/video-engine/internal/middleware"
-	"github.com/sudarshana133/video-engine/internal/repository"
-	"github.com/sudarshana133/video-engine/internal/storage"
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/cache"
+	"github.com/stillroom-cinema/stillroom-engine/internal/constants"
+	"github.com/stillroom-cinema/stillroom-engine/internal/dispatcher"
+	"github.com/stillroom-cinema/stillroom-engine/internal/middleware"
+	"github.com/stillroom-cinema/stillroom-engine/internal/repository"
+	"github.com/stillroom-cinema/stillroom-engine/internal/storage"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type VideoService struct {

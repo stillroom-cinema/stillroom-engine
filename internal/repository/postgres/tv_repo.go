@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type TvRepository struct {

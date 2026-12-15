@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/sudarshana133/video-engine/internal/repository"
-	"github.com/sudarshana133/video-engine/internal/types"
+	"github.com/stillroom-cinema/stillroom-engine/internal/repository"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 	"golang.org/x/crypto/bcrypt"
 )
 

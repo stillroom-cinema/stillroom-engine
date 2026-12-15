@@ -16,9 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	awsTypes "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go/middleware"
-	cfgPkg "github.com/sudarshana133/video-engine/internal/config"
-	"github.com/sudarshana133/video-engine/internal/storage"
-	"github.com/sudarshana133/video-engine/internal/types"
+	cfgPkg "github.com/stillroom-cinema/stillroom-engine/internal/config"
+	"github.com/stillroom-cinema/stillroom-engine/internal/storage"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
 type StorageRepository struct {
