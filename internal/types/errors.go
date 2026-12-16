@@ -37,3 +37,8 @@ var (
 	ErrJobNotFound      = errors.New("job not found or not in processing state")
 	ErrJobOwnershipLost = errors.New("job ownership lost")
 )
+
+var (
+	ErrTransientMedia = errors.New("transient media error")
+	ErrPermanentMedia = errors.New("permanent media error")
+)

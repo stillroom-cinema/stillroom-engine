@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,7 +25,27 @@ import (
 	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
-func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepository, redisCache *redis.RedisCache, logger *slog.Logger) {
+func calculateRetryDelay(attemptCount int16) time.Duration {
+	const (
+		baseDelay = 30 * time.Second
+		maxDelay  = 10 * time.Minute
+	)
+	if attemptCount < 1 {
+		attemptCount = 1
+	}
+	shift := min(int(attemptCount-1), 10)
+	delay := min(baseDelay<<shift, maxDelay)
+	jitter := time.Duration(rand.IntN(25)) * time.Second
+	return delay + jitter
+}
+
+func isRetryableError(err error) bool {
+	return errors.Is(err, types.ErrTransientMedia) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled)
+}
+
+func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepository, redisCache *redis.RedisCache, logger *slog.Logger) error {
 	hostname, _ := os.Hostname()
 	workerId := fmt.Sprintf("%s-%d", hostname, os.Getpid())
 
@@ -32,13 +53,12 @@ func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepos
 	job, err := jobRepo.ClaimNextJob(ctx, workerId, executionToken, 60*time.Second)
 
 	if err != nil {
-		logger.Error("failed to get job", "error", err)
-		return
+		return fmt.Errorf("failed to get job: %w", err)
 	}
 
 	if job == nil {
 		logger.Info("No jobs to process")
-		return
+		return nil
 	}
 
 	jobCtx, cancel := context.WithCancel(ctx)
@@ -78,11 +98,29 @@ func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepos
 	cancel()
 
 	if err != nil {
-		logger.Error("Failed to process video", "error", err)
-		if err := jobRepo.FailAttempt(ctx, job.ID, false, 0, err.Error(), executionToken); err != nil {
-			logger.Error("Failed to record failed attempt", "error", err)
+		logger.Error("Failed to process video", "jobId", job.ID, "videoId", job.VideoId, "error", err)
+
+		isRetryable := isRetryableError(err)
+		var delay time.Duration
+		if isRetryable {
+			delay = calculateRetryDelay(job.AttemptCount)
 		}
-		return
+
+		failCtx := ctx
+		var failCancel context.CancelFunc
+		if ctx.Err() != nil {
+			failCtx, failCancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer failCancel()
+		}
+
+		if failErr := jobRepo.FailAttempt(failCtx, job.ID, isRetryable, delay, err.Error(), executionToken); failErr != nil {
+			if errors.Is(failErr, types.ErrJobNotFound) {
+				logger.Warn("Job ownership lost or already finalized before FailAttempt", "jobId", job.ID)
+			} else {
+				logger.Error("Failed to record failed attempt", "jobId", job.ID, "error", failErr)
+			}
+		}
+		return err
 	}
 
 	logger.Info("processing complete", "videoId", videoId, "duration", metadata.Duration)
@@ -99,8 +137,7 @@ func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepos
 	})
 
 	if err != nil {
-		logger.Error("Failed to update video published", "error", err)
-		return
+		return fmt.Errorf("failed to complete job: %w", err)
 	}
 
 	// Delete original file once job is completed
@@ -129,41 +166,34 @@ func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepos
 	}
 
 	logger.Info("cache cleared successfully")
+	return nil
 }
 
-func main() {
-	cfg := config.MustLoadWorkerConfig()
-	logger := logger.NewLogger(cfg.Env)
-	slog.SetDefault(logger)
-
+func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	var storageRepo storage.StorageRepository
 	switch cfg.StorageProvider {
 	case config.GCS:
 		gcsClient, err := gcs.NewGcsClient(context.Background())
 		if err != nil {
-			logger.Error("Failed to create gcs client", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("failed to create gcs client: %w", err)
 		}
 		defer gcsClient.Close()
 		storageRepo = gcs.NewStorageRepository(gcsClient, cfg.Aws.Bucket, logger)
 	case config.S3:
 		s3Client, err := s3.NewS3Client(context.Background(), cfg.Aws)
 		if err != nil {
-			logger.Error("Failed to create s3 client", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("failed to create s3 client: %w", err)
 		}
 		storageRepo = s3.NewStorageRepository(s3Client, cfg.Aws.Bucket)
 	default:
-		logger.Error("Unsupported storage provider", "provider", cfg.StorageProvider)
-		os.Exit(1)
+		return fmt.Errorf("unsupported storage provider: %s", cfg.StorageProvider)
 	}
 	mediaRepo := media.NewMedia(storageRepo)
 
 	// Get DB
 	dbConn, err := db.Connect(cfg.DbUrl)
 	if err != nil {
-		logger.Error("Failed to connect to db", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to connect to db: %w", err)
 	}
 	defer dbConn.Close()
 
@@ -172,15 +202,13 @@ func main() {
 	// Cache
 	redisClient, err := redis.CreateNewRedisClient(cfg.RedisUrl)
 	if err != nil {
-		logger.Error("Failed to connec to redis", "error", err)
-		return
+		return fmt.Errorf("failed to connect to redis: %w", err)
 	}
 	defer redisClient.Close()
 
 	status, err := redisClient.Ping(context.Background()).Result()
 	if err != nil {
-		logger.Error("Failed to ping redis", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to ping redis: %w", err)
 	}
 	logger.Info("Redis connection created", "status", status)
 	redisCache := redis.NewRedisCache(redisClient)
@@ -188,5 +216,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	run(ctx, mediaRepo, jobRepo, redisCache, logger)
+	return run(ctx, mediaRepo, jobRepo, redisCache, logger)
+}
+
+func main() {
+	cfg := config.MustLoadWorkerConfig()
+	logger := logger.NewLogger(cfg.Env)
+	slog.SetDefault(logger)
+
+	if err := runWorker(cfg, logger); err != nil {
+		logger.Error("Worker exited with error", "error", err)
+		os.Exit(1)
+	}
 }

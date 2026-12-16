@@ -263,3 +263,75 @@ func (jbr *JobRepository) RenewLease(ctx context.Context, input *types.RenewJobI
 	}
 	return nil
 }
+
+func (jbr *JobRepository) RecoverExpiredJobs(ctx context.Context, batchSize int, baseBackOff time.Duration) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 100
+	}
+
+	if baseBackOff <= 0 {
+		baseBackOff = 30 * time.Second
+	}
+
+	query := `
+		WITH candidate AS (
+			SELECT id
+			FROM transcoding_jobs
+			WHERE status = 'PROCESSING'
+			AND lease_expires_at <= now()
+			ORDER by lease_expires_at
+			FOR UPDATE SKIP LOCKED
+			LIMIT $1
+		)
+
+		UPDATE transcoding_jobs AS j
+		SET status = CASE
+					 WHEN j.attempt_count < j.max_attempts
+					 THEN 'RETRY_PENDING' ELSE 'FAILED'
+				     END,
+			worker_id = NULL,
+			execution_token = NULL,
+			lease_expires_at = NULL,
+			next_retry_at = CASE WHEN j.attempt_count < j.max_attempts
+							THEN now() + LEAST(($2 * POWER(2, GREATEST(j.attempt_count - 1, 0))),600) * interval '1 second'
+							ELSE j.next_retry_at
+							END,
+			finished_at = CASE WHEN j.attempt_count < j.max_attempts
+						  THEN NULL ELSE now()
+						  END,
+			updated_at = now(),
+			last_error = COALESCE(j.last_error, 'worker lease expired')
+		FROM candidate
+		WHERE j.id = candidate.id
+	`
+
+	res, err := jbr.db.ExecContext(ctx, query, batchSize, baseBackOff.Seconds())
+	if err != nil {
+		return 0, err
+	}
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return rowsAffected, nil
+}
+
+/* Gets pending and retry pending jobs */
+func (jbr *JobRepository) CountEligibleJobs(ctx context.Context) (int64, time.Duration, error) {
+	query := `
+ 			SELECT COUNT(*),
+    		COALESCE(GREATEST(EXTRACT(EPOCH FROM (now() - MIN(next_retry_at))), 0), 0)
+			FROM transcoding_jobs
+			WHERE status IN ('PENDING','RETRY_PENDING')
+			AND next_retry_at <= now()
+			AND attempt_count < max_attempts
+	`
+	var count int64
+	var oldestAgeSeconds float64
+	err := jbr.db.QueryRowContext(ctx, query).Scan(&count, &oldestAgeSeconds)
+
+	if err != nil {
+		return 0, 0, err
+	}
+	return count, time.Duration(oldestAgeSeconds * float64(time.Second)), nil
+}

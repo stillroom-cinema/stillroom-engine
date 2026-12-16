@@ -45,4 +45,6 @@ type JobRepository interface {
 	CompleteJob(ctx context.Context, input *types.CompleteJobInput) (*string, error)
 	FailAttempt(ctx context.Context, jobId string, retryable bool, retryDelay time.Duration, errMsg string, executionToken string) error
 	RenewLease(ctx context.Context, input *types.RenewJobInput) error
+	RecoverExpiredJobs(ctx context.Context, batchSize int, baseBackOff time.Duration) (int64, error)
+	CountEligibleJobs(ctx context.Context) (int64, time.Duration, error)
 }

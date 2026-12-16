@@ -9,15 +9,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-func ExtractThumbnail(ctx context.Context, inputPath string, outputPath string) error {
+func ExtractThumbnail(ctx context.Context, inputPath string, outputPath string, duration float64) error {
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return fmt.Errorf("failed to create thumbnail directory: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-ss", "00:00:02", "-i", inputPath, "-frames:v", "1", outputPath)
+	var percentage = 50.0
+	seconds := duration * percentage / 100
+	seek := strconv.FormatFloat(seconds, 'f', 3, 64)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error", "-ss", seek, "-i", inputPath, "-frames:v", "1", outputPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg thumbnail failed: %w (output: %s)", err, string(out))
 	}
@@ -61,6 +65,8 @@ func detectVideoEncoder() string {
 
 func buildHLSArgs(profiles []HLSProfile, inputPath string, outputDir string, videoEncoder string, audioMetadata []AudioMetadata) []string {
 	args := []string{"-y"}
+
+	args = append(args, "-loglevel", "error")
 
 	if videoEncoder == "h264_videotoolbox" {
 		args = append(args, "-hwaccel", "videotoolbox")
