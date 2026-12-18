@@ -25,10 +25,8 @@ type rowScanner interface {
 
 const jobSelectColumns = `
 	id, video_id, source_generation, source_object_key,
-	status, attempt_count, max_attempts, next_retry_at,
-	created_at, updated_at, worker_id, result_manifest_key,
-	result_thumbnail_key, started_at, finished_at, execution_token,
-	lease_expires_at, heartbeat_at, last_error
+	status, created_at, updated_at, result_manifest_key,
+	result_thumbnail_key, started_at, finished_at, stage, manifest_key, total_chunks
 `
 
 func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
@@ -39,20 +37,15 @@ func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
 		&job.SourceGeneration,
 		&job.SourceObjectKey,
 		&job.Status,
-		&job.AttemptCount,
-		&job.MaxAttempts,
-		&job.NextRetryAt,
 		&job.CreatedAt,
 		&job.UpdatedAt,
-		&job.WorkerId,
 		&job.ResultManifestKey,
 		&job.ResultThumbnailKey,
 		&job.StartedAt,
 		&job.FinishedAt,
-		&job.ExecutionToken,
-		&job.LeaseExpiresAt,
-		&job.HeartBeatAt,
-		&job.LastError,
+		&job.Stage,
+		&job.ManifestKey,
+		&job.TotalChunks,
 	)
 	if err != nil {
 		return nil, err
@@ -61,19 +54,14 @@ func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
 }
 
 func (jbr *JobRepository) CreateJob(ctx context.Context, input *types.CreateJobInput) (*types.TranscodingJob, bool, error) {
-	maxAttempts := input.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = 3
-	}
-
 	insertQuery := `
-		INSERT INTO transcoding_jobs (video_id, source_generation, source_object_key, max_attempts)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO transcoding_jobs (video_id, source_generation, source_object_key)
+		VALUES ($1, $2, $3)
 		ON CONFLICT (video_id, source_generation) DO NOTHING
 		RETURNING ` + jobSelectColumns
 
 	job, err := scanTranscodingJob(
-		jbr.db.QueryRowContext(ctx, insertQuery, input.VideoId, input.SourceGeneration, input.SourceObjectKey, maxAttempts),
+		jbr.db.QueryRowContext(ctx, insertQuery, input.VideoId, input.SourceGeneration, input.SourceObjectKey),
 	)
 	if err == nil {
 		return job, true, nil
