@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,10 @@ var DefaultProfiles = []HLSProfile{
 	{Name: "1080p", Width: 1920, Height: 1080, VideoBitrate: "5000k", MaxRate: "5500k", BufSize: "11000k"},
 }
 
+func GetProfilesForVideo(videoHeight int) []HLSProfile {
+	return getProfilesForVideo(videoHeight)
+}
+
 func getProfilesForVideo(videoHeight int) []HLSProfile {
 	var profiles []HLSProfile
 	for _, profile := range slices.Backward(DefaultProfiles) {
@@ -61,6 +66,73 @@ func detectVideoEncoder() string {
 		return "h264_videotoolbox"
 	}
 	return "libx264"
+}
+
+func buildVideoProfilerArgs(profiles []HLSProfile, hasAudio bool) ([]string, []string) {
+	var args []string
+	var streamMaps []string
+
+	for i, p := range profiles {
+		args = append(args,
+			fmt.Sprintf("-filter:v:%d", i), fmt.Sprintf("scale=w=%d:h=%d:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2", p.Width, p.Height),
+			fmt.Sprintf("-b:v:%d", i), p.VideoBitrate,
+			fmt.Sprintf("-maxrate:v:%d", i), p.MaxRate,
+			fmt.Sprintf("-bufsize:v:%d", i), p.BufSize,
+		)
+		videoMap := fmt.Sprintf("v:%d,name:%s", i, p.Name)
+
+		if hasAudio {
+			videoMap = fmt.Sprintf("v:%d,agroup:audio,name:%s", i, p.Name)
+		}
+
+		streamMaps = append(streamMaps, videoMap)
+	}
+	return args, streamMaps
+}
+
+func SanitizeTrackName(index int, track AudioMetadata) string {
+	name := track.Title
+	if name == "" {
+		name = track.Language
+	}
+	if name == "" {
+		name = fmt.Sprintf("Track_%d", index+1)
+	}
+
+	return strings.NewReplacer(
+		" ", "_",
+		",", "_",
+		":", "_",
+		"'", "",
+		"\"", "",
+	).Replace(name)
+}
+
+func buildAudioMapper(audioMetadata []AudioMetadata, audioOnly bool) []string {
+	var streamMaps []string
+
+	// Build audio stream mappings
+	for i, track := range audioMetadata {
+		name := SanitizeTrackName(i, track)
+
+		var audioMap string
+		if audioOnly {
+			audioMap = fmt.Sprintf("a:%d,name:%s", i, name)
+		} else {
+			audioMap = fmt.Sprintf("a:%d,agroup:audio,name:%s", i, name)
+		}
+
+		if track.Language != "" {
+			audioMap += ",language:" + track.Language
+		}
+
+		if i == 0 {
+			audioMap += ",default:yes"
+		}
+
+		streamMaps = append(streamMaps, audioMap)
+	}
+	return streamMaps
 }
 
 func buildHLSArgs(profiles []HLSProfile, inputPath string, outputDir string, videoEncoder string, audioMetadata []AudioMetadata) []string {
@@ -102,55 +174,13 @@ func buildHLSArgs(profiles []HLSProfile, inputPath string, outputDir string, vid
 		args = append(args, "-preset", "medium", "-sc_threshold", "0")
 	}
 
-	var streamMaps []string
-
-	// Build audio stream mappings
-	for i, track := range audioMetadata {
-		name := track.Title
-		if name == "" {
-			name = track.Language
-		}
-		if name == "" {
-			name = fmt.Sprintf("Track_%d", i+1)
-		}
-
-		name = strings.NewReplacer(
-			" ", "_",
-			",", "_",
-			":", "_",
-			"'", "",
-			"\"", "",
-		).Replace(name)
-
-		audioMap := fmt.Sprintf("a:%d,agroup:audio,name:%s", i, name)
-
-		if track.Language != "" {
-			audioMap += ",language:" + track.Language
-		}
-
-		if i == 0 {
-			audioMap += ",default:yes"
-		}
-
-		streamMaps = append(streamMaps, audioMap)
-	}
+	var streamMaps = buildAudioMapper(audioMetadata, false)
 
 	// Per-profile scaling, bitrates, and var_stream_map entries
-	for i, p := range profiles {
-		args = append(args,
-			fmt.Sprintf("-filter:v:%d", i), fmt.Sprintf("scale=w=%d:h=%d:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2", p.Width, p.Height),
-			fmt.Sprintf("-b:v:%d", i), p.VideoBitrate,
-			fmt.Sprintf("-maxrate:v:%d", i), p.MaxRate,
-			fmt.Sprintf("-bufsize:v:%d", i), p.BufSize,
-		)
-		videoMap := fmt.Sprintf("v:%d,name:%s", i, p.Name)
+	arguments, videoMaps := buildVideoProfilerArgs(profiles, len(audioMetadata) > 0)
 
-		if len(audioMetadata) > 0 {
-			videoMap = fmt.Sprintf("v:%d,agroup:audio,name:%s", i, p.Name)
-		}
-
-		streamMaps = append(streamMaps, videoMap)
-	}
+	args = append(args, arguments...)
+	streamMaps = append(streamMaps, videoMaps...)
 
 	// HLS packaging flags (automatically generates master.m3u8 + per-variant playlists/segments)
 	args = append(args,
@@ -186,5 +216,167 @@ func TranscodeHLS(ctx context.Context, inputPath string, outputDir string, video
 	}
 
 	slog.Info("Completed HLS transcode", "output_dir", outputDir)
+	return nil
+}
+
+func SplitVideoChunks(ctx context.Context, inputPath string, outputDir string, splitTimes []float64) ([]string, error) {
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create chunk output directory: %w", err)
+	}
+
+	args := []string{
+		"-y",
+		"-loglevel", "error",
+		"-i", inputPath,
+		"-map", "0:v:0",
+		"-c:v", "copy",
+		"-copyts",
+	}
+
+	if len(splitTimes) > 0 {
+		times := make([]string, 0, len(splitTimes))
+		for _, splitTime := range splitTimes {
+			adjusted := math.Max(0, splitTime-0.001)
+			times = append(times, strconv.FormatFloat(adjusted, 'f', 6, 64))
+		}
+		args = append(args,
+			"-f", "segment",
+			"-segment_times", strings.Join(times, ","),
+			filepath.Join(outputDir, "parts_%03d.mp4"),
+		)
+	} else {
+		args = append(args, filepath.Join(outputDir, "parts_000.mp4"))
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("ffmpeg split chunks failed: %w (output: %s)", err, string(out))
+	}
+
+	chunks, err := filepath.Glob(filepath.Join(outputDir, "parts_*.mp4"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list split chunks: %w", err)
+	}
+
+	slices.Sort(chunks)
+	if len(chunks) == 0 {
+		return nil, fmt.Errorf("no video chunks produced in %s", outputDir)
+	}
+
+	for _, chunkPath := range chunks {
+		verifyCmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", chunkPath, "-f", "null", "-")
+		if out, err := verifyCmd.CombinedOutput(); err != nil || len(out) > 0 {
+			return nil, fmt.Errorf("chunk decode verification failed for %s: %w (output: %s)", chunkPath, err, string(out))
+		}
+	}
+
+	return chunks, nil
+}
+
+func TranscodeAudioHLS(ctx context.Context, inputPath, outputDir string, audioMetadata []AudioMetadata) error {
+	if len(audioMetadata) == 0 {
+		return nil
+	}
+
+	err := os.MkdirAll(outputDir, 0755)
+	if err != nil {
+		return err
+	}
+
+	args := []string{
+		"-y",
+		"-loglevel", "error",
+		"-i", inputPath,
+		"-vn",
+	}
+
+	for _, track := range audioMetadata {
+		args = append(args, "-map", fmt.Sprintf("0:%d", track.Index))
+	}
+
+	args = append(args,
+		"-c:a", "aac",
+		"-b:a", "192k",
+		"-copyts",
+		"-ac", "2",
+		"-ar", "48000",
+	)
+
+	streamMaps := buildAudioMapper(audioMetadata, true)
+
+	args = append(args,
+		"-var_stream_map", strings.Join(streamMaps, " "),
+		"-f", "hls",
+		"-hls_playlist_type", "vod",
+		"-hls_time", "5",
+		"-hls_list_size", "0",
+		"-hls_flags", "independent_segments",
+		"-hls_segment_filename", filepath.Join(outputDir, "segment-%v-%03d.ts"),
+		filepath.Join(outputDir, "playlist-%v.m3u8"),
+	)
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg audio transcode failed: %w (output: %s)", err, string(out))
+	}
+	return nil
+}
+
+func TranscodeVideoChunkHLS(ctx context.Context, inputPath, outputDir string, profiles []HLSProfile) error {
+	if len(profiles) == 0 {
+		return fmt.Errorf("profiles not provided")
+	}
+
+	err := os.MkdirAll(outputDir, 0755)
+	if err != nil {
+		return err
+	}
+
+	args := []string{"-y"}
+
+	args = append(args, "-loglevel", "error")
+
+	videoEncoder := detectVideoEncoder()
+	if videoEncoder == "h264_videotoolbox" {
+		args = append(args, "-hwaccel", "videotoolbox")
+	}
+
+	args = append(args, "-i", inputPath, "-copyts")
+
+	for range profiles {
+		args = append(args, "-map", "0:v:0")
+	}
+
+	args = append(args,
+		"-c:v", videoEncoder,
+		"-profile:v", "high",
+		"-pix_fmt", "yuv420p",
+		"-force_key_frames", "expr:gte(t,n_forced*5)",
+	)
+
+	if videoEncoder == "libx264" {
+		args = append(args, "-preset", "medium", "-sc_threshold", "0")
+	}
+
+	profArgs, videoMaps := buildVideoProfilerArgs(profiles, false)
+	args = append(args, profArgs...)
+
+	args = append(args,
+		"-var_stream_map", strings.Join(videoMaps, " "),
+		"-hls_list_size", "0",
+		"-threads", "0",
+		"-f", "hls",
+		"-hls_playlist_type", "vod",
+		"-hls_time", "5",
+		"-hls_flags", "independent_segments",
+		"-hls_segment_filename", filepath.Join(outputDir, "segment-%v-%03d.ts"),
+		filepath.Join(outputDir, "playlist-%v.m3u8"),
+	)
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg video chunk transcode failed: %w (output: %s)", err, string(out))
+	}
 	return nil
 }

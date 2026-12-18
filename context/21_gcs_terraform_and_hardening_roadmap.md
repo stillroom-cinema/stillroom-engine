@@ -85,13 +85,13 @@
 
 ## Stage 4 — Finish Phase 4 & Phase 5 (Retry Backoff + Scheduled Recovery)
 
-- [ ] **Worker retry classification & exit code (`cmd/worker/main.go`):**
-  - Classify transient errors (S3/GCS network timeouts, temporary DB errors) as `retryable = true` with exponential backoff, vs. permanent errors (invalid media / corrupt file) as `retryable = false`.
-  - Exit nonzero (`os.Exit(1)`) on failed attempts so Cloud Run marks failed executions accurately.
-- [ ] **Repository recovery & metrics (`internal/repository/postgres/job_repo.go` & `migrations/`):**
-  - Add partial indexes `transcoding_jobs_ready_idx` and `transcoding_jobs_expired_idx` if not yet present.
-  - Implement `RecoverExpiredJobs(ctx, batchSize, baseBackoff)` using `FOR UPDATE SKIP LOCKED` to move expired `PROCESSING` leases to `RETRY_PENDING` (or `FAILED` when `attempt_count >= max_attempts`).
-  - Implement `CountEligibleJobs(ctx)` returning ready job count and oldest pending age.
-- [ ] **Scheduled recovery handler (Phase 5):**
-  - Create `cmd/recovery/main.go` calling `RecoverExpiredJobs` + `CountEligibleJobs` and invoking `dispatcher.RunCloudRunJob` in bounded batches (with cooldown/lock to prevent duplicate floods).
-  - Provision the recovery Lambda + EventBridge Scheduler rule via Terraform.
+- [x] **Worker retry classification & exit code (`cmd/worker/main.go` & `internal/media/media.go`):**
+  - Classified transient errors (`types.ErrTransientMedia` for download/upload/tempdir/context errors) as `retryable = true` with exponential backoff (`calculateRetryDelay` + jitter), vs. permanent media errors (`types.ErrPermanentMedia` for `Probe`/`ExtractThumbnail`/`TranscodeHLS`) as `retryable = false`.
+  - Updated `run()` to return an `error` and exit nonzero (`os.Exit(1)`) on failed attempts so Cloud Run marks failed executions accurately (with a 5s `failCtx` fallback on `SIGTERM`).
+- [x] **Repository recovery & metrics (`internal/repository/postgres/job_repo.go`):**
+  - Implemented `RecoverExpiredJobs(ctx, batchSize, baseBackOff)` using `FOR UPDATE SKIP LOCKED` to move expired `PROCESSING` leases to `RETRY_PENDING` (or `FAILED` when `attempt_count >= max_attempts`).
+  - Implemented `CountEligibleJobs(ctx)` returning ready job count and oldest pending age.
+  - [ ] *(Deferred)* Add partial indexes `transcoding_jobs_ready_idx` and `transcoding_jobs_expired_idx` in a dedicated indexing pass.
+- [x] **Scheduled recovery handler (Phase 5):**
+  - Created `cmd/recoverer/main.go` + `internal/config/recover_config.go` calling `RecoverExpiredJobs` + `CountEligibleJobs` and invoking `dispatcher.RunCloudRunJob` in bounded batches (`MAX_DISPATCHES=2`).
+  - Deployed `video-worker-recoverer` Lambda (`ap-south-1`, reusing `video-worker-dispatcher-role-3788f87g`) and EventBridge Scheduler `video-worker-recoverer-schedule` (verified end-to-end in Floci and prod).

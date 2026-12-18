@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strconv"
+	"strings"
 )
 
 type AudioMetadata struct {
@@ -19,6 +20,7 @@ type VideoMetadata struct {
 	Width     int
 	Height    int
 	MediaType string
+	TimeBase  string
 }
 
 type ffprobeOutput struct {
@@ -26,6 +28,7 @@ type ffprobeOutput struct {
 		Width     int    `json:"width"`
 		Height    int    `json:"height"`
 		CodecType string `json:"codec_type"`
+		TimeBase  string `json:"time_base"`
 	} `json:"streams"`
 	Format struct {
 		Duration string `json:"duration"`
@@ -46,7 +49,7 @@ type ffprobeAudioOutput struct {
 func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetadata, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
-		"-show_entries", "format=duration:stream=width,height,codec_type",
+		"-show_entries", "format=duration:stream=width,height,codec_type,time_base",
 		"-select_streams", "v:0",
 		"-of", "json",
 		inputPath,
@@ -112,5 +115,78 @@ func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetada
 		Width:     stream.Width,
 		Height:    stream.Height,
 		MediaType: stream.CodecType,
+		TimeBase:  stream.TimeBase,
 	}, audioMetadata, nil
+}
+
+func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-skip_frame", "nokey",
+		"-show_frames",
+		"-show_entries", "frame=best_effort_timestamp_time",
+		"-of", "csv=p=0",
+		inputPath,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+
+	var frames []float64
+	keys := strings.Fields(string(out))
+
+	for _, key := range keys {
+		convertedKey, err := strconv.ParseFloat(key, 64)
+		if err != nil {
+			return nil, err
+		}
+		frames = append(frames, convertedKey)
+	}
+
+	if len(frames) == 0 {
+		return nil, fmt.Errorf("frames not available")
+	}
+
+	return frames, nil
+}
+
+type probeChunkOutput struct {
+	Format struct {
+		StartTime string `json:"start_time"`
+		Duration  string `json:"duration"`
+	} `json:"format"`
+}
+
+func ProbeChunk(ctx context.Context, chunkPath string) (float64, float64, error) {
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-show_entries", "format=start_time,duration",
+		"-of", "json",
+		chunkPath,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	var decodedOutput probeChunkOutput
+	err = json.Unmarshal(out, &decodedOutput)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	var startTime, duration float64
+	startTime, err = strconv.ParseFloat(decodedOutput.Format.StartTime, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	duration, err = strconv.ParseFloat(decodedOutput.Format.Duration, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	return startTime, duration, nil
 }
