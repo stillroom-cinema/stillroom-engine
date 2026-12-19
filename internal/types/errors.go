@@ -34,8 +34,9 @@ var (
 )
 
 var (
-	ErrJobNotFound      = errors.New("job not found or not in processing state")
-	ErrJobOwnershipLost = errors.New("job ownership lost")
+	ErrJobNotFound       = errors.New("job not found or not in processing state")
+	ErrJobOwnershipLost  = errors.New("job ownership lost")
+	ErrTaskOwnershipLost = errors.New("task ownership lost")
 )
 
 var (

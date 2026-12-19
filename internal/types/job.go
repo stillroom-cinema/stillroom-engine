@@ -48,10 +48,27 @@ type CompleteJobInput struct {
 	DurationSeconds int
 	ManifestKey     string
 	ThumbnailKey    string
+	TaskID          string
+	ExecutionToken  string
 }
 
 type RenewJobInput struct {
 	JobId          string
 	ExecutionToken string
 	LeaseDuration  time.Duration
+}
+
+type CompleteParentInput struct {
+	JobID          string
+	TaskID         string
+	ExecutionToken string
+	ManifestKey    string
+	TotalChunks    int
+}
+
+type CompleteTranscodeInput struct {
+	JobID          string
+	TaskID         string
+	ExecutionToken string
+	OutputKey      string
 }

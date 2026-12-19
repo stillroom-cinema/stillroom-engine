@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
@@ -54,6 +56,12 @@ func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
 }
 
 func (jbr *JobRepository) CreateJob(ctx context.Context, input *types.CreateJobInput) (*types.TranscodingJob, bool, error) {
+	tx, err := jbr.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
 	insertQuery := `
 		INSERT INTO transcoding_jobs (video_id, source_generation, source_object_key)
 		VALUES ($1, $2, $3)
@@ -61,27 +69,36 @@ func (jbr *JobRepository) CreateJob(ctx context.Context, input *types.CreateJobI
 		RETURNING ` + jobSelectColumns
 
 	job, err := scanTranscodingJob(
-		jbr.db.QueryRowContext(ctx, insertQuery, input.VideoId, input.SourceGeneration, input.SourceObjectKey),
+		tx.QueryRowContext(ctx, insertQuery, input.VideoId, input.SourceGeneration, input.SourceObjectKey),
 	)
-	if err == nil {
-		return job, true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, err
-	}
 
-	selectQuery := `
-		SELECT ` + jobSelectColumns + `
-		FROM transcoding_jobs
-		WHERE video_id = $1 AND source_generation = $2
-	`
-	job, err = scanTranscodingJob(
-		jbr.db.QueryRowContext(ctx, selectQuery, input.VideoId, input.SourceGeneration),
-	)
+	created := err == nil
+
+	switch {
+	case created:
+		// Create the initial PREPARE TASK in the same transcation
+		_, _, err = createTask(ctx, tx, &types.CreateTaskInput{
+			JobID:      job.ID,
+			TaskType:   types.Prepare,
+			ChunkIndex: nil,
+		})
+	case errors.Is(err, sql.ErrNoRows):
+		// Retrive the existing job without resetting its tasks
+		selectQuery := `SELECT` + jobSelectColumns + ` FROM transcoding_jobs WHERE video_id = $1 AND source_generation = $2`
+
+		job, err = scanTranscodingJob(
+			tx.QueryRowContext(ctx, selectQuery, input.VideoId, input.SourceGeneration),
+		)
+	}
 	if err != nil {
 		return nil, false, err
 	}
-	return job, false, nil
+
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+
+	return job, created, nil
 }
 
 func (jbr *JobRepository) GetJob(ctx context.Context, jobId string) (*types.TranscodingJob, error) {
@@ -140,52 +157,125 @@ func (jbr *JobRepository) ClaimNextJob(ctx context.Context, workerId string, exe
 }
 
 func (jbr *JobRepository) CompleteJob(ctx context.Context, input *types.CompleteJobInput) (*string, error) {
-	// Start trasaction
+	if input == nil {
+		return nil, errors.New("invalid input")
+	}
+
+	jobID, err := uuid.Parse(input.JobId)
+	if err != nil || jobID == uuid.Nil {
+		return nil, errors.New("invalid job ID")
+	}
+
+	taskID, err := uuid.Parse(input.TaskID)
+	if err != nil || taskID == uuid.Nil {
+		return nil, errors.New("invalid task ID")
+	}
+
+	executionToken, err := uuid.Parse(input.ExecutionToken)
+	if err != nil || executionToken == uuid.Nil {
+		return nil, errors.New("invalid execution token")
+	}
+
+	if input.DurationSeconds <= 0 {
+		return nil, errors.New("invalid duration")
+	}
+
+	if strings.TrimSpace(input.ManifestKey) == "" || strings.TrimSpace(input.ThumbnailKey) == "" {
+		return nil, errors.New("manifest and thumbnail keys are required")
+	}
+
 	tx, err := jbr.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	jobQuery := `
+	// Lock the parent before the task, as in the other stage transitions.
+	const jobQuery = `
+		SELECT video_id
+		FROM transcoding_jobs
+		WHERE id = $1 AND stage = 'FINALIZE' AND status = 'PROCESSING'
+		FOR UPDATE`
+
+	var videoID string
+	err = tx.QueryRowContext(ctx, jobQuery, jobID.String()).Scan(&videoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, types.ErrJobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	const taskQuery = `
+		SELECT id
+		FROM transcoding_tasks
+		WHERE id = $1 AND job_id = $2
+		  AND task_type = 'FINALIZE' AND chunk_index IS NULL
+		FOR UPDATE`
+
+	var lockedTaskID string
+	err = tx.QueryRowContext(ctx, taskQuery, taskID.String(), jobID.String()).Scan(&lockedTaskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, types.ErrTaskOwnershipLost
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	err = completeTask(ctx, tx, &types.CompleteTaskInput{
+		TaskID:         lockedTaskID,
+		ExecutionToken: executionToken.String(),
+		OutputKey:      input.ManifestKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	const finishQuery = `
 		UPDATE transcoding_jobs
 		SET status = 'COMPLETED',
-			result_manifest_key = $2,
-		 	result_thumbnail_key = $3,
-		  	finished_at = now(),
-		   	updated_at = now(),
-		    worker_id = NULL,
-			last_error = NULL,
-			execution_token = NULL,
-			lease_expires_at = NULL
-	    WHERE id = $1 AND status = 'PROCESSING' AND execution_token = $4::uuid AND lease_expires_at > now()
-	    RETURNING video_id`
-
-	var videoId string
-	err = tx.QueryRowContext(ctx, jobQuery, input.JobId, input.ManifestKey, input.ThumbnailKey, input.ExecutionToken).Scan(&videoId)
+		    result_manifest_key = $2,
+		    result_thumbnail_key = $3,
+		    finished_at = statement_timestamp(),
+		    updated_at = statement_timestamp()
+		WHERE id = $1 AND stage = 'FINALIZE' AND status = 'PROCESSING'`
+	result, err := tx.ExecContext(ctx, finishQuery, jobID.String(), input.ManifestKey, input.ThumbnailKey)
 	if err != nil {
 		return nil, err
 	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected != 1 {
+		return nil, types.ErrJobNotFound
+	}
 
-	videoQuery := `
+	// Never replace a published stream with another upload's output.
+	const publishQuery = `
 		UPDATE videos
-		SET status='published', duration_seconds=$2, thumbnail_url=$3, stream_url=$4
-		WHERE id=$1
-		RETURNING season_id
-	`
+		SET status = 'published',
+		    duration_seconds = $2,
+		    thumbnail_url = $3,
+		    stream_url = $4,
+		    updated_at = statement_timestamp()
+		WHERE id = $1 AND status <> 'published'
+		RETURNING season_id`
 
-	var seasonId *string
-	err = tx.QueryRowContext(ctx, videoQuery, videoId, input.DurationSeconds, input.ThumbnailKey, input.ManifestKey).Scan(&seasonId)
+	var seasonID *string
+	err = tx.QueryRowContext(ctx, publishQuery, videoID, input.DurationSeconds,
+		input.ThumbnailKey, input.ManifestKey).Scan(&seasonID)
 
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, types.ErrVideoAlreadyPublished
+	}
 	if err != nil {
 		return nil, err
 	}
-
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-
-	return seasonId, nil
+	return seasonID, nil
 }
 
 func (jbr *JobRepository) FailAttempt(ctx context.Context, jobId string, retryable bool, retryDelay time.Duration, errMsg string, executionToken string) error {
@@ -322,4 +412,248 @@ func (jbr *JobRepository) CountEligibleJobs(ctx context.Context) (int64, time.Du
 		return 0, 0, err
 	}
 	return count, time.Duration(oldestAgeSeconds * float64(time.Second)), nil
+}
+
+func (jbr *JobRepository) CompletePrepare(ctx context.Context, input *types.CompleteParentInput) error {
+	if input == nil {
+		return errors.New("input cannot be nil")
+	}
+
+	jobId, err := uuid.Parse(input.JobID)
+	if err != nil || jobId == uuid.Nil {
+		return errors.New("invalid job ID")
+	}
+
+	taskId, err := uuid.Parse(input.TaskID)
+	if err != nil || taskId == uuid.Nil {
+		return errors.New("invalid task ID")
+	}
+
+	if input.TotalChunks <= 0 || input.TotalChunks > 2147483647 {
+		return errors.New("total chunks must be a positive PostgreSQL integer")
+	}
+
+	tx, err := jbr.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	jobQuery := `
+		SELECT id
+		FROM transcoding_jobs
+		WHERE id = $1
+			AND status IN ('PROCESSING', 'PENDING')
+			AND stage = 'PREPARE'
+		FOR UPDATE
+	`
+
+	var lockedJobID string
+	err = tx.QueryRowContext(ctx, jobQuery, jobId.String()).Scan(&lockedJobID)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.ErrJobNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	taskQuery := `
+		SELECT id
+		FROM transcoding_tasks
+		WHERE id = $1
+		AND job_id = $2
+		AND task_type = 'PREPARE'
+		FOR UPDATE
+	`
+
+	var lockedTaskId string
+	err = tx.QueryRowContext(
+		ctx, taskQuery, taskId.String(), lockedJobID,
+	).Scan(&lockedTaskId)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.ErrTaskOwnershipLost
+	}
+	if err != nil {
+		return err
+	}
+
+	// Complete Prepare task
+	err = completeTask(ctx, tx, &types.CompleteTaskInput{
+		TaskID:         lockedTaskId,
+		ExecutionToken: input.ExecutionToken,
+		OutputKey:      input.ManifestKey,
+	})
+	if err != nil {
+		return err
+	}
+
+	// Create Transcode task per chunk
+	for i := range input.TotalChunks {
+		_, created, err := createTask(ctx, tx, &types.CreateTaskInput{
+			JobID:      lockedJobID,
+			TaskType:   types.Transcode,
+			ChunkIndex: &i,
+		})
+		if err != nil {
+			return err
+		}
+		if !created {
+			return errors.New("unexpected existing TRANSCODE task during PREPARE")
+		}
+	}
+
+	// Advance the job to TRANSCODE stage
+	advanceQuery := `
+		UPDATE transcoding_jobs
+		SET stage = 'TRANSCODE',
+			status = 'PROCESSING',
+			manifest_key = $2,
+			total_chunks = $3,
+			started_at = COALESCE(started_at, now()),
+			updated_at = clock_timestamp()
+		WHERE id = $1
+	`
+
+	result, err := tx.ExecContext(ctx, advanceQuery, lockedJobID, input.ManifestKey, input.TotalChunks)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return errors.New("failed to advance job stage to TRANSCODE")
+	}
+
+	return tx.Commit()
+}
+
+func (jbr *JobRepository) CompleteTranscode(ctx context.Context, input *types.CompleteTranscodeInput) error {
+	if input == nil {
+		return errors.New("input cannot be nil")
+	}
+
+	jobID, err := uuid.Parse(input.JobID)
+	if err != nil || jobID == uuid.Nil {
+		return errors.New("invalid job ID")
+	}
+
+	taskID, err := uuid.Parse(input.TaskID)
+	if err != nil || taskID == uuid.Nil {
+		return errors.New("invalid task ID")
+	}
+
+	tx, err := jbr.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	jobQuery := `
+		SELECT id, total_chunks
+		FROM transcoding_jobs
+		WHERE id = $1
+			AND stage = 'TRANSCODE'
+			AND status = 'PROCESSING'
+			AND total_chunks > 0
+		FOR UPDATE
+	`
+
+	var lockedJobID string
+	var totalChunks int
+	err = tx.QueryRowContext(ctx, jobQuery, jobID.String()).Scan(&lockedJobID, &totalChunks)
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.ErrJobNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	taskQuery := `
+		SELECT id
+		FROM transcoding_tasks
+		WHERE id = $1
+			AND job_id = $2
+			AND task_type = 'TRANSCODE'
+			AND chunk_index >= 0 AND chunk_index < $3
+		FOR UPDATE
+	`
+
+	var lockedTaskID string
+	err = tx.QueryRowContext(ctx, taskQuery, taskID.String(), lockedJobID, totalChunks).Scan(&lockedTaskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.ErrTaskOwnershipLost
+	}
+	if err != nil {
+		return err
+	}
+
+	// Complete the TRANSCODE task
+	err = completeTask(ctx, tx, &types.CompleteTaskInput{
+		TaskID:         lockedTaskID,
+		ExecutionToken: input.ExecutionToken,
+		OutputKey:      input.OutputKey,
+	})
+	if err != nil {
+		return err
+	}
+
+	// The parent lock serializes completions. This separate query sees earlier commits.
+	const progressQuery = `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE chunk_index >= 0 AND chunk_index < $2),
+		       COUNT(*) FILTER (WHERE status = 'COMPLETED'),
+		       COUNT(*) FILTER (WHERE status = 'COMPLETED' AND output_key ~ '[^[:space:]]')
+		FROM transcoding_tasks
+		WHERE job_id = $1 AND task_type = 'TRANSCODE'
+	`
+	var total, inRange, completed, withOutput int
+	err = tx.QueryRowContext(ctx, progressQuery, lockedJobID, totalChunks).
+		Scan(&total, &inRange, &completed, &withOutput)
+	if err != nil {
+		return err
+	}
+	if total != totalChunks || inRange != totalChunks {
+		return errors.New("transcode tasks do not match the expected chunk indices")
+	}
+	if completed != withOutput {
+		return errors.New("completed transcode task has no output key")
+	}
+	if completed < totalChunks {
+		return tx.Commit()
+	}
+
+	// Only the last chunk creates the FINALIZE task and advances the parent.
+	_, created, err := createTask(ctx, tx, &types.CreateTaskInput{
+		JobID:    lockedJobID,
+		TaskType: types.Finalize,
+	})
+	if err != nil {
+		return err
+	}
+	if !created {
+		return errors.New("unexpected existing FINALIZE task during TRANSCODE")
+	}
+
+	const advanceQuery = `
+		UPDATE transcoding_jobs
+		SET stage = 'FINALIZE', updated_at = clock_timestamp()
+		WHERE id = $1 AND stage = 'TRANSCODE' AND status = 'PROCESSING'
+	`
+	result, err := tx.ExecContext(ctx, advanceQuery, lockedJobID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return errors.New("failed to advance job stage to FINALIZE")
+	}
+	return tx.Commit()
 }
