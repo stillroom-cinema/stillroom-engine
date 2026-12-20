@@ -17,8 +17,9 @@ import (
 )
 
 type Input struct {
-	Manifest *worker.Manifest
-	HLSDir   string
+	Manifest   *worker.Manifest
+	HLSDir     string
+	ChunkFiles []map[string]bool
 }
 
 type Result struct {
@@ -45,6 +46,10 @@ func validateInput(ctx context.Context, input *Input) error {
 
 	if err := filesystem.CheckDirectory(filepath.Clean(input.HLSDir)); err != nil {
 		return err
+	}
+
+	if len(input.ChunkFiles) > 0 && len(input.ChunkFiles) != len(input.Manifest.Chunks) {
+		return fmt.Errorf("expected %d chunk listings, got %d", len(input.Manifest.Chunks), len(input.ChunkFiles))
 	}
 
 	if len(input.Manifest.Chunks) == 0 {
@@ -126,7 +131,7 @@ type segmentEntry struct {
 	URI      string  // Ex: chunk_000/segment-720p-000.ts -> Path to segment
 }
 
-func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex int) ([]segmentEntry, error) {
+func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex int, chunkFiles map[string]bool) ([]segmentEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -143,9 +148,13 @@ func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex
 	}
 	entries := make([]segmentEntry, 0, len(segments))
 	for _, segment := range segments {
+		if chunkFiles != nil && !chunkFiles[segment.Filename] {
+			return nil, fmt.Errorf("missing segment %q in chunk listing", segment.Filename)
+		}
+
 		entries = append(entries, segmentEntry{
 			Duration: segment.Duration,
-			URI:      filepath.ToSlash(filepath.Join(chunkDir, segment.Filename)),
+			URI:      filepath.ToSlash(filepath.Join("chunks", chunkDir, segment.Filename)),
 		})
 	}
 	return entries, nil
@@ -155,8 +164,14 @@ func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex
 func stitchRendition(ctx context.Context, input *Input, dest, name string) (string, error) {
 	var entries []segmentEntry
 	var longest float64
+
 	for i := range input.Manifest.Chunks {
-		part, err := readChunkPlaylist(ctx, input.HLSDir, name, i)
+		var chunkFiles map[string]bool
+		if len(input.ChunkFiles) > 0 {
+			chunkFiles = input.ChunkFiles[i]
+		}
+
+		part, err := readChunkPlaylist(ctx, input.HLSDir, name, i, chunkFiles)
 		if err != nil {
 			return "", fmt.Errorf("chunk %d %s: %w", i, name, err)
 		}

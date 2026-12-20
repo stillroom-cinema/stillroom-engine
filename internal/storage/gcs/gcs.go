@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -215,4 +216,40 @@ func (r *StorageRepository) GetPresignedUploadPartUrls(ctx context.Context, key 
 
 func (r *StorageRepository) CompleteMultiPartUpload(ctx context.Context, uploadId string, key string, parts []types.CompletePart) error {
 	return errors.ErrUnsupported
+}
+
+func (r *StorageRepository) ListObjects(ctx context.Context, prefix string) ([]string, error) {
+	if prefix != "" {
+		prefix = strings.TrimRight(prefix, "/") + "/"
+	}
+
+	it := r.client.Bucket(r.bucketName).Objects(ctx, &storage.Query{
+		Prefix: prefix,
+	})
+
+	var keys []string
+	for {
+		attrs, err := it.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list objects: %w", err)
+		}
+		if attrs.Name == "" || strings.HasSuffix(attrs.Name, "/") {
+			continue
+		}
+		keys = append(keys, attrs.Name)
+	}
+	return keys, nil
+}
+
+func (r *StorageRepository) CopyObject(ctx context.Context, srcKey, dstKey string) error {
+	src := r.client.Bucket(r.bucketName).Object(srcKey)
+	dst := r.client.Bucket(r.bucketName).Object(dstKey)
+
+	if _, err := dst.CopierFrom(src).Run(ctx); err != nil {
+		return fmt.Errorf("copy object %s to %s: %w", srcKey, dstKey, err)
+	}
+	return nil
 }

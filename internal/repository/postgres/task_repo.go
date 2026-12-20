@@ -136,6 +136,44 @@ func (tr *TaskRepository) ListTasksByJob(ctx context.Context, jobId string) ([]*
 	return tasks, nil
 }
 
+const eligibleTaskConditions = `
+	j.stage = t.task_type
+	AND j.status IN ('PENDING', 'PROCESSING')
+	AND t.status IN ('PENDING', 'RETRY_PENDING')
+	AND t.next_retry_at <= now()
+	AND t.attempt_count < t.max_attempts`
+
+// ListEligibleTaskGroups returns one group per job and stage, earliest due first.
+func (tr *TaskRepository) ListEligibleTaskGroups(ctx context.Context, limit int) ([]types.EligibleTaskGroup, error) {
+	const query = `
+		SELECT t.job_id, t.task_type, COUNT(*)
+		FROM transcoding_tasks AS t
+		JOIN transcoding_jobs AS j ON j.id = t.job_id
+		WHERE ` + eligibleTaskConditions + `
+		GROUP BY t.job_id, t.task_type
+		ORDER BY MIN(t.next_retry_at), t.job_id, t.task_type
+		LIMIT $1`
+
+	rows, err := tr.db.QueryContext(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	groups := make([]types.EligibleTaskGroup, 0)
+	for rows.Next() {
+		var group types.EligibleTaskGroup
+		if err := rows.Scan(&group.JobID, &group.Stage, &group.TaskCount); err != nil {
+			return nil, err
+		}
+		groups = append(groups, group)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
 func (tr *TaskRepository) ClaimNextTask(ctx context.Context, input *types.ClaimTaskInput) (*types.TranscodingTask, error) {
 	if input == nil {
 		return nil, errors.New("claim input is required")
@@ -173,11 +211,7 @@ func (tr *TaskRepository) ClaimNextTask(ctx context.Context, input *types.ClaimT
 			JOIN transcoding_jobs AS j ON j.id = t.job_id
 			WHERE t.job_id = $1
 			  AND t.task_type = $2
-			  AND j.stage = t.task_type
-			  AND j.status IN ('PENDING', 'PROCESSING')
-			  AND t.status IN ('PENDING', 'RETRY_PENDING')
-			  AND t.next_retry_at <= now()
-			  AND t.attempt_count < t.max_attempts
+			  AND ` + eligibleTaskConditions + `
 			ORDER BY t.next_retry_at, t.created_at, t.id
 			LIMIT 1
 			FOR SHARE OF j SKIP LOCKED

@@ -1,63 +1,80 @@
 # Stillroom distributed transcoding
 
-**Resume here.** Clean up the three local media stages before wiring the worker again. The first change is to make the audio bitrate consistent. The first larger simplification is to share one video playlist reader between TRANSCODE and FINALIZE.
+**Resume here.** The user is writing the FINALIZE worker integration one step at a time. Start with the stub in `cmd/worker/finalize.go`. Teach the user how to load the committed manifest and identify the winning output prefix for each chunk. Have them write that part and review it before moving to playlist downloads or publication.
+
+**How to collaborate.** Follow [AGENTS.md](../AGENTS.md). Explain the next small change using the actual file and function names. Give focused Go snippets when the user explicitly asks for code. Let the user apply the changes, then review their diff and run a build when they ask you to check it. Keep the current work on integration. The user deferred new tests and the audio bitrate cleanup.
 
 **Goal.** Turn the same 3.5 GB source into playable 720p and 1080p HLS with the original audio choices. The single-worker baseline was 79m 29s. Aim for under 20 minutes, then try 15. No distributed movie timing has been measured.
 
-## What exists after the rollback
+## 1. Current state
 
-- [x] **Modules 1–5.** Migrations 10 and 11 define parent jobs and child tasks. The local database was returned to version 11. A job tracks the stage and overall status. Each task owns its execution token, attempts, heartbeat and lease.
-- [x] **Repository transitions.** In `internal/repository/postgres/`, `CreateJob` creates the PREPARE task. `CompletePrepare` creates one TRANSCODE task per actual chunk. The last successful `CompleteTranscode` creates FINALIZE. `CompleteJob` completes FINALIZE and publishes the video in one transaction.
-- [x] **Repository recovery.** `ClaimNextTask`, `RenewTaskLease`, `FailTaskAttempt` and `RecoverExpiredTasks` exist. Permanent failure propagates to the parent and stops unfinished siblings. The worker still needs to call these methods.
-- [x] **Module 6, local media functions.** All three packages under `internal/worker/` have a `Run` function. Their current responsibilities are below.
+- [x] **Database.** Migrations 10 and 11 define parent jobs and child tasks. Task rows own their attempts, execution tokens, heartbeats and leases. The earlier local database rollback stopped at migration 11. Confirm the database being used before a local run.
+- [x] **Upload and initial launch.** Both paths in `internal/service/video.go` use the `created` result from `CreateJob` to send an immediate PREPARE wake for a newly created job. The dispatcher Lambda event carries the job ID and stage. `cmd/dispatcher/main.go` launches one worker for that event.
+- [x] **Worker ownership.** `cmd/worker/main.go` reads `JOB_ID` and `JOB_STAGE`, claims a task, renews its lease, cancels on ownership loss and records failures on the task row. `cmd/worker/stages.go` routes by the claimed task's stage. The worker currently accepts PREPARE and TRANSCODE.
+- [x] **PREPARE.** `cmd/worker/prepare.go` downloads `job.SourceObjectKey` to a local file, calls `prepare.Run`, generates a thumbnail, writes portable chunk keys into the manifest and uploads the outputs. `CompletePrepare` stores the manifest key and creates one TRANSCODE task per actual chunk in the same transaction.
+- [x] **TRANSCODE.** `cmd/worker/transcode.go` downloads the committed manifest and the MP4 for `task.ChunkIndex`, runs the local encoder, and uploads the partial playlists and segments under an attempt-specific prefix. `CompleteTranscode` saves that prefix as the task's `OutputKey`. Only the last successful chunk creates the FINALIZE task and advances the parent to `PROCESSING / FINALIZE`.
+- [x] **Scheduled dispatch.** `cmd/recoverer/main.go` recovers expired task leases and lists eligible groups on every tick, including when zero leases expired. `ListEligibleTaskGroups` shares filters with `ClaimNextTask` and returns a ready-task count per job and current stage. `MAX_DISPATCHES` limits Cloud Run executions per tick. The group count sets the number of workers in one execution. The schedule drives TRANSCODE and FINALIZE and also picks up a missed PREPARE wake. PREPARE and TRANSCODE handlers finish at their database commit.
+- [x] **Local playlist logic.** TRANSCODE and the local FINALIZE stitcher use `filesystem.ReadVideoPlaylist`. TRANSCODE checks that each produced segment exists and is a nonempty regular file. The local stitcher reads the partial playlists and writes relative URIs without opening segment files. Both stages resolve renditions through `media.ResolveProfiles`.
+- [ ] **FINALIZE integration.** `cmd/worker/finalize.go` is a `package main` stub. The earlier agent-written publisher, `ReferencedAssets`, and S3/GCS changes were rolled back at the user's request. The local `internal/worker/finalize/finalize.go` still exists. The storage interface still has the original download, directory upload and delete methods. There is no server-side copy helper yet.
+- [ ] **Runtime verification.** `go build ./...` passes and the old `cmd/localrun` entry point has been removed. The current scheduled flow has not been exercised end to end with PostgreSQL, Floci, Cloud Run or production GCS. A historical nine-second Floci run used an earlier implementation and probe fixes that were reverted.
 
-| Stage | Reads | Produces |
-|---|---|---|
-| PREPARE | Local source video | Keyframe-aligned video-only MP4 chunks, continuous audio HLS and a local manifest |
-| TRANSCODE | Manifest, chunk index and one local MP4 | Video segments and a partial playlist for each requested rendition. Checks the local files |
-| FINALIZE | Manifest, audio playlists and chunk playlists | Rendition playlists in chunk order and a master playlist. No FFmpeg, FFprobe or segment downloads |
+## 2. Write FINALIZE in small steps
 
-**Module 7 is pending.** The worker, Lambda, storage and deployment integration was reverted. The three Floci stage jobs and the sweep rule are absent. Migration 12 was removed. The earlier Lambda handlers target the legacy single job. The current worker still calls `ClaimNextJob` and reads `job.AttemptCount`. The recoverer still uses job-level recovery. The old local runner calls outdated stage signatures. The full pipeline is not runnable as checked out.
+### First change to teach
 
-**What was tested.** A nine-second synthetic clip passed through the reverted Floci implementation with three chunks, audio and 216 video frames. That experiment used probe fixes that were also reverted. It does not establish playback correctness for the current tree, the full movie or production GCS. There is currently no stage integration test in the tree.
+- [ ] In `cmd/worker/finalize.go`, use `job.ManifestKey` to download the PREPARE manifest to a temporary directory and read it with `worker.ReadManifest`. Use `taskRepo.ListTasksByJob` to get completed TRANSCODE tasks. Build an ordered slice of their `OutputKey` values indexed by `ChunkIndex`. Require exactly one usable prefix for each manifest chunk. Explain why the committed prefix is used even if an earlier attempt left files in the bucket.
+- [ ] Review and build that small change before wiring it into `runWorker`. The worker's current stage guard keeps it from claiming FINALIZE before a handler is ready.
 
-## 1. Simplify the local stages first
+### Bucket keys and playlist placement
 
-These are suggested changes. Keep the existing stage boundaries and make each change separately so it is easy to review.
+Current staging keys are:
 
-### PREPARE
+```text
+intermediate/<job-id>/prepare/<prepare-token>/manifest.json
+intermediate/<job-id>/prepare/<prepare-token>/thumbnail.jpg
+intermediate/<job-id>/prepare/<prepare-token>/chunks/parts_000.mp4
+intermediate/<job-id>/prepare/<prepare-token>/hls/audio/playlist-English.m3u8
+intermediate/<job-id>/transcode/chunk_000/<transcode-token>/playlist-720p.m3u8
+intermediate/<job-id>/transcode/chunk_000/<transcode-token>/segment-720p-000.ts
+```
 
-- [ ] **Start with one audio bitrate.** `internal/media/ffmpeg.go` encodes audio at 192 kbps. `prepare/prepare.go` hashes 128 kbps and `finalize/finalize.go` budgets 128 kbps. Define the rate once, derive the FFmpeg argument and hash from it, and use the same value for the master estimate. Check that changing the rate changes the hash.
-- [ ] Pull the cut selection out of `prepare.Run`. Give it duration, keyframe times and requested chunk count. Return increasing cut times. Test one chunk, too few keyframes, and two cuts nearest the same keyframe. Build the manifest from the files actually produced.
-- [ ] Fix `internal/media/probe.go`. Read named timestamps from FFprobe JSON so extra frame metadata cannot break number parsing. Check stream start and duration against actual frames for nonzero starts. A chunk starting at 7s and lasting 8s must end at 15s. Verify manifest write and read together.
-- [ ] Decide which renditions to request. `GetProfilesForVideo` currently returns after the first match. Test a 1080p input requesting both 720p and 1080p.
-- [ ] Measure the full decode of every MP4 in `SplitVideoChunks`. It adds a second decode before encoding. Consider a first-frame check in PREPARE and full decoding in tests if the boundary tests support that change.
+Use this proposed published layout:
 
-### TRANSCODE and FINALIZE
+```text
+hls/<video-id>/<finalize-token>/
+  master.m3u8
+  720p.m3u8
+  1080p.m3u8                 # when requested in the manifest
+  thumbnail.jpg
+  chunks/
+    chunk_000/
+      segment-720p-000.ts
+      segment-1080p-000.ts
+    chunk_001/
+      segment-720p-000.ts
+  audio/
+    playlist-English.m3u8
+    segment-English-000.ts
+```
 
-- [ ] **Share one playlist reader.** Compare `transcode.verifyPlaylist` with `finalize.readVideoPlaylist`. Both read a VOD header, pair each duration with a segment name and check the ending. Extract that logic into one small function that reads playlist text and returns ordered duration and filename pairs. Keep path and sequence checks. Test missing durations, unsafe names, duplicate headers and missing end markers.
-- [ ] **Keep file checks in TRANSCODE.** After encoding, use the shared reader and verify each segment exists, is a regular file and is nonempty. Keep the chunk output directory fresh for each attempt.
-- [ ] **Keep FINALIZE small.** Read each partial playlist once, add the chunk folder to each filename, and write the combined playlist. Remove repeated directory and playlist checks once the reader covers them. Keep audio validation separate where the naming rules differ.
-- [ ] **Example.** Two chunks may both contain `segment-720p-000.ts`. FINALIZE writes `chunk_000/segment-720p-000.ts` followed by `chunk_001/segment-720p-000.ts` with the original durations. Test this with only playlist files on disk. Never fetch the TS files to stitch them.
+The stitched `720p.m3u8` references `chunks/chunk_000/segment-720p-000.ts` relative to its location. Per-chunk **video** playlists stay in staging because FINALIZE only needs their ordering and durations. Published **audio** playlists stay under `audio/` because the master references them. FFmpeg already includes the rendition in the segment filename, so keep the existing flat output within each chunk. The FINALIZE token isolates concurrent attempts and lets the database select the successful output.
 
-### Local acceptance
+### Remaining FINALIZE changes
 
-- [ ] Use a short synthetic source with continuous audio and three chunks. Check frame count and timestamps across both joins, including a short final chunk. Confirm the MPEG-TS counter reset signal works with the intended players. The signal alone does not prove audio sync.
-- [ ] Run FINALIZE twice and compare playlist contents. Seek across joins, switch quality and check dialogue sync on a real excerpt when ready.
+- [ ] Download the partial playlists from the winning chunk prefixes and the audio playlists from PREPARE. Reuse `internal/worker/finalize.Run` to stitch them. The local reader currently opens `chunk_000/playlist-720p.m3u8` and writes `chunk_000/...` URIs. Adjust the emitted URI to `chunks/chunk_000/...` to match the published destination. Explain the difference between the worker's local path and the player-facing URI.
+- [ ] Add the smallest shared storage operation needed to list and copy a committed chunk's `.ts` files into the corresponding published prefix. Verify that filenames referenced by a partial playlist are present in the selected chunk's bucket listing so a missing segment blocks publication. Keep that validation close to the chunk reader. Avoid bringing back a separate job-wide `ReferencedAssets` list. Copy the prepared audio objects and thumbnail while keeping their relative paths. Segment bodies should stay in the bucket during FINALIZE.
+- [ ] Upload stitched renditions and write the master last. Use `jobRepo.CompleteJob` with the claimed FINALIZE task ID and token, the duration, and the published master and thumbnail keys. It already commits the task, job and video together and returns the optional season ID. Reuse the existing cache conventions for the video list, the video and its season.
+- [ ] After confirming the published references and a successful database commit, clean up this job's `intermediate/<job-id>/prepare/`, `transcode/` and `finalize/` prefixes when present. Missing prefixes should be harmless. Keep the source and published `hls/` objects. If there is uncertainty about whether the database commit succeeded, keep the candidate publish prefix until its status is known.
+- [ ] Register FINALIZE in `cmd/worker/main.go` once the handler is ready. Verify the whole scheduled flow in an isolated environment before enabling the updated schedule. The recoverer already considers FINALIZE groups, and the current worker rejects that stage at startup.
 
-## 2. Wire the worker after the media cleanup
+## 3. Deferred integration and media work
 
-- [ ] Update `cmd/worker` to claim by job ID and stage, renew the task lease during work, cancel on ownership loss and record failures. Use the claimed task's chunk index. Cloud Run's task number is independent of that index.
-- [ ] Remove obsolete job-level claim, lease and recovery calls as their replacements are wired. Decide whether to update or retire `cmd/localrun`. Verify the full build.
-- [ ] Keep network transfers in the worker. PREPARE downloads the source once, creates the thumbnail and uploads private chunks, manifest, thumbnail and continuous audio. Record source generation and portable object keys. Local paths cannot be shared between workers.
-- [ ] TRANSCODE downloads the manifest and its assigned MP4 only. Upload the partial playlists and segments under a unique attempt prefix. Commit the winning prefix only after upload succeeds.
-- [ ] FINALIZE reads the manifest and playlists from the committed outputs only. Resolve the real object paths, upload rendition playlists and publish the master last. Complete the job and invalidate affected caches. Verify references over HTTP before cleaning up intermediates.
-
-## 3. Dispatch and recovery are still open
-
-- [ ] Decide how Lambda launches eligible tasks, limits concurrent work and avoids duplicate launches. The reverted reservation column is absent. No new migration is assumed.
-- [ ] Wake the next stage after a successful transaction. Use scheduled recovery for missed notifications, expired leases and due retries. Decide which layer owns retries to avoid multiplying attempts.
-- [ ] Verify with a disposable database and isolated storage before deployment. Floci S3 and production GCS need separate checks.
+- [ ] Validate the scheduler and deployed Lambda/Cloud Run configuration in the local Floci runbook and separately in production. Verify multi-task launch overrides, claim behavior and bucket access. The scheduler query counts eligible work, and task claims prevent two workers from owning the same chunk. A second scheduler tick can still launch extra workers before the first execution claims its tasks. Decide if a launch reservation or another concurrency control is needed after observing this.
+- [ ] Remove legacy job-level claim, lease and recovery repository methods once their callers are confirmed gone. Some SQL still refers to columns removed by migration 10. The active worker and recoverer use task-level methods.
+- [ ] Fix `internal/media/probe.go` if it blocks the first playback run. `ProbeKeyFrames` parses FFprobe CSV as bare numbers and can fail when extra frame metadata appears. Check `ProbeChunk` against stream and frame timestamps for nonzero starts and confirm the persisted manifest can be read back without gaps or overlaps.
+- [ ] Decide whether a 1080p input should always request both renditions. `GetProfilesForVideo` currently returns after its first matching profile. Keep this work separate from the FINALIZE folder layout.
+- [ ] Defer extracting PREPARE's keyframe cut selection, measuring the extra full decode in `SplitVideoChunks` and centralizing the audio rate. FFmpeg, the PREPARE settings hash and the FINALIZE bandwidth estimate currently use 192 kbps.
+- [ ] When the integration is ready, try a short clip with continuous audio and three chunks, including a short final chunk. Check seek, quality switching, frame continuity and dialogue sync at joins. Keep the failure and benchmark work below for after the first playable run.
 
 ## 4. Prove failure recovery on a small input
 

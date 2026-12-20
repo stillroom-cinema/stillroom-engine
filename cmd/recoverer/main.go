@@ -25,7 +25,7 @@ func main() {
 	}
 	defer db.Close()
 
-	jobRepo := postgres.NewJobRepository(db)
+	taskRepo := postgres.NewTaskRepository(db)
 
 	jobsClient, err := dispatcher.NewCloudRunJobsClient(context.Background(), cfg.IsLocal(), cfg.GcpEndpoint)
 
@@ -36,48 +36,41 @@ func main() {
 	defer jobsClient.Close()
 
 	handleStart := func(ctx context.Context) error {
-		// Recover the expired jobs
-		updatedCount, err := jobRepo.RecoverExpiredJobs(ctx, cfg.BatchSize, 30*time.Second)
+		// Recover the expired tasks
+		recovered, err := taskRepo.RecoverExpiredTasks(ctx, cfg.BatchSize, 30*time.Second)
 		if err != nil {
-			logger.Error("failed to recover expired jobs", "error", err)
+			logger.Error("failed to recover expired tasks", "error", err)
 			return err
 		}
 
-		logger.Info(fmt.Sprintf("updated jobs count %d", updatedCount))
+		logger.Info(fmt.Sprintf("updated jobs count %d", recovered))
 
-		// Get jobs count if something is updated
-		readyCount, oldestAge, err := jobRepo.CountEligibleJobs(ctx)
+		groups, err := taskRepo.ListEligibleTaskGroups(ctx, cfg.MaxDispatches)
 		if err != nil {
-			logger.Error("failed to get eligible jobs", "error", err)
-			return err
+			return fmt.Errorf("list eligible task groups: %w", err)
 		}
 
-		logger.Info("eligible jobs checked", "ready_count", readyCount, "oldest_age", oldestAge.String())
-
-		if readyCount == 0 {
-			logger.Info("no pending or restart pending jobs found")
-			return nil
-		}
-
-		for range min(readyCount, int64(cfg.MaxDispatches)) {
-			start := time.Now()
-
-			opName, resourceName, err := dispatcher.RunCloudRunJob(ctx, jobsClient, cfg.GcpProjectId, cfg.GcpRegion, cfg.GcpJobName)
-
-			latencyMs := time.Since(start).Milliseconds()
+		for _, group := range groups {
+			opName, resourceName, err := dispatcher.RunCloudRunJob(
+				ctx,
+				jobsClient,
+				cfg.GcpProjectId,
+				cfg.GcpRegion,
+				cfg.GcpJobName,
+				group.JobID,
+				string(group.Stage),
+				group.TaskCount,
+			)
 			if err != nil {
-				logger.Error("failed to dispatch cloud run job",
-					"resource_name", resourceName,
-					"latency_ms", latencyMs,
-					"error", err,
-				)
-				return err
+				return fmt.Errorf("disptch job %s stage %s: %w", group.JobID, group.Stage, err)
 			}
 
 			logger.Info("dispatched cloud run job",
+				"job_id", group.JobID,
+				"stage", group.Stage,
+				"task_count", group.TaskCount,
 				"resource_name", resourceName,
 				"operation_name", opName,
-				"latency_ms", latencyMs,
 			)
 		}
 		return nil

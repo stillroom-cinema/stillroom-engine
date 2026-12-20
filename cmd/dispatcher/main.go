@@ -13,6 +13,8 @@ import (
 
 type WakeEvent struct {
 	DispatchId string `json:"dispatch_id"`
+	JobId      string `json:"job_id"`
+	JobStage   string `json:"job_stage"`
 }
 
 func main() {
@@ -29,7 +31,7 @@ func main() {
 	handleRequest := func(ctx context.Context, event WakeEvent) error {
 		start := time.Now()
 
-		opName, resourceName, err := dispatcher.RunCloudRunJob(ctx, jobsClient, cfg.GcpProjectId, cfg.GcpRegion, cfg.GcpJobName)
+		opName, resourceName, err := dispatcher.RunCloudRunJob(ctx, jobsClient, cfg.GcpProjectId, cfg.GcpRegion, cfg.GcpJobName, event.JobId, event.JobStage, 1)
 
 		latencyMs := time.Since(start).Milliseconds()
 		if err != nil {

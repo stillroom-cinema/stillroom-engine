@@ -1,4 +1,7 @@
-.PHONY: migrate-up migration-down
+.PHONY: migrate-up migration-down setup-local
+
+setup-local:
+	@./scripts/setup-local.sh
 
 migrate-up:
 	@go run ./cmd/migrate up

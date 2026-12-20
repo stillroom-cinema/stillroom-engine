@@ -18,14 +18,35 @@ func NewCloudRunJobsClient(ctx context.Context, local bool, endpoint string) (*r
 }
 
 /* Returns operation name, resource name, error */
-func RunCloudRunJob(ctx context.Context, client *run.JobsClient, project, region, job string) (string, string, error) {
-	resourceName := fmt.Sprintf("projects/%s/locations/%s/jobs/%s", project, region, job)
+func RunCloudRunJob(ctx context.Context, client *run.JobsClient, project, region, gcpJobName string, jobId string, jobStage string, taskCount int32) (string, string, error) {
+	resourceName := fmt.Sprintf("projects/%s/locations/%s/jobs/%s", project, region, gcpJobName)
 
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	op, err := client.RunJob(callCtx, &runpb.RunJobRequest{
 		Name: resourceName,
+		Overrides: &runpb.RunJobRequest_Overrides{
+			TaskCount: taskCount,
+			ContainerOverrides: []*runpb.RunJobRequest_Overrides_ContainerOverride{
+				{
+					Env: []*runpb.EnvVar{
+						{
+							Name: "JOB_ID",
+							Values: &runpb.EnvVar_Value{
+								Value: jobId,
+							},
+						},
+						{
+							Name: "JOB_STAGE",
+							Values: &runpb.EnvVar_Value{
+								Value: jobStage,
+							},
+						},
+					},
+				},
+			},
+		},
 	})
 	if err != nil {
 		return "", resourceName, err

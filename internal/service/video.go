@@ -167,7 +167,7 @@ func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) e
 	}
 
 	// Create job for the uploaded video
-	_, _, err = vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
+	job, created, err := vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
 		VideoId:          videoId,
 		SourceGeneration: videoId,
 		SourceObjectKey:  key,
@@ -178,11 +178,10 @@ func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) e
 	}
 
 	// Send video id to queue
-	err = vs.dispatcher.Dispatch(ctx)
-
-	if err != nil {
-		// Just log the error and return the response
-		vs.logger.Error("failed to trigger lambda", "video Id", videoId, "error", err)
+	if created {
+		if err = vs.dispatcher.Dispatch(ctx, job.ID, types.Prepare); err != nil {
+			vs.logger.Error("failed to trigger prepare", "job_id", job.ID, "error", err)
+		}
 	}
 
 	return nil
@@ -332,7 +331,7 @@ func (vs *VideoService) CompleteMultiPartUpload(ctx context.Context, uploadId st
 	}
 
 	// Create job for the uploaded video
-	_, _, err = vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
+	job, created, err := vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
 		VideoId:          key,
 		SourceGeneration: uploadId,
 		SourceObjectKey:  key,
@@ -342,13 +341,12 @@ func (vs *VideoService) CompleteMultiPartUpload(ctx context.Context, uploadId st
 		return err
 	}
 
-	err = vs.dispatcher.Dispatch(ctx)
-	if err != nil {
-		// Just log the failure of lambda and return response to user
-		vs.logger.Error(fmt.Sprintf("error %v", err))
+	if created {
+		if err = vs.dispatcher.Dispatch(ctx, job.ID, types.Prepare); err != nil {
+			vs.logger.Error("failed to trigger prepare", "job_id", job.ID, "error", err)
+		}
+		vs.logger.Info("event dispatched", "video id", key)
 	}
-
-	vs.logger.Info("event dispatched", "video id", key)
 
 	err = vs.videoRepo.UpdateVideoUploadStatus(ctx, uploadId, types.UploadQueued)
 	if err != nil {

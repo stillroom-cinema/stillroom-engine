@@ -23,6 +23,12 @@ type TranscodingTask struct {
 	FinishedAt     *time.Time `json:"finished_at"`
 }
 
+type EligibleTaskGroup struct {
+	JobID     string
+	Stage     JobStage
+	TaskCount int32
+}
+
 type CreateTaskInput struct {
 	JobID      string   `json:"job_id"`
 	TaskType   JobStage `json:"task_type"`

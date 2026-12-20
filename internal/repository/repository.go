@@ -60,4 +60,5 @@ type TaskRepository interface {
 	CompleteTask(ctx context.Context, input *types.CompleteTaskInput) error
 	FailTaskAttempt(ctx context.Context, input *types.FailTaskAttemptInput) error
 	RecoverExpiredTasks(ctx context.Context, batchSize int, baseBackOff time.Duration) (int64, error)
+	ListEligibleTaskGroups(ctx context.Context, limit int) ([]types.EligibleTaskGroup, error)
 }
