@@ -1,10 +1,74 @@
-# Stillroom distributed transcoding checklist
+# Stillroom distributed transcoding
 
-**Goal** — Find the fastest repeatable way to turn the same 3.5 GB source into playable 720p and 1080p HLS with the original audio selection. Aim for under 20 minutes first, then try to beat 15. Keep the existing worker available throughout.
+**Resume here.** Clean up the three local media stages before wiring the worker again. The first change is to make the audio bitrate consistent. The first larger simplification is to share one video playlist reader between TRANSCODE and FINALIZE.
 
-**First milestone** — Run a short excerpt through three chunks locally. Play across both joins. Prove this works before changing PostgreSQL, Lambda or Terraform.
+**Goal.** Turn the same 3.5 GB source into playable 720p and 1080p HLS with the original audio choices. The single-worker baseline was 79m 29s. Aim for under 20 minutes, then try 15. No distributed movie timing has been measured.
 
-## 1. Freeze the benchmark
+## What exists after the rollback
+
+- [x] **Modules 1–5.** Migrations 10 and 11 define parent jobs and child tasks. The local database was returned to version 11. A job tracks the stage and overall status. Each task owns its execution token, attempts, heartbeat and lease.
+- [x] **Repository transitions.** In `internal/repository/postgres/`, `CreateJob` creates the PREPARE task. `CompletePrepare` creates one TRANSCODE task per actual chunk. The last successful `CompleteTranscode` creates FINALIZE. `CompleteJob` completes FINALIZE and publishes the video in one transaction.
+- [x] **Repository recovery.** `ClaimNextTask`, `RenewTaskLease`, `FailTaskAttempt` and `RecoverExpiredTasks` exist. Permanent failure propagates to the parent and stops unfinished siblings. The worker still needs to call these methods.
+- [x] **Module 6, local media functions.** All three packages under `internal/worker/` have a `Run` function. Their current responsibilities are below.
+
+| Stage | Reads | Produces |
+|---|---|---|
+| PREPARE | Local source video | Keyframe-aligned video-only MP4 chunks, continuous audio HLS and a local manifest |
+| TRANSCODE | Manifest, chunk index and one local MP4 | Video segments and a partial playlist for each requested rendition. Checks the local files |
+| FINALIZE | Manifest, audio playlists and chunk playlists | Rendition playlists in chunk order and a master playlist. No FFmpeg, FFprobe or segment downloads |
+
+**Module 7 is pending.** The worker, Lambda, storage and deployment integration was reverted. The three Floci stage jobs and the sweep rule are absent. Migration 12 was removed. The earlier Lambda handlers target the legacy single job. The current worker still calls `ClaimNextJob` and reads `job.AttemptCount`. The recoverer still uses job-level recovery. The old local runner calls outdated stage signatures. The full pipeline is not runnable as checked out.
+
+**What was tested.** A nine-second synthetic clip passed through the reverted Floci implementation with three chunks, audio and 216 video frames. That experiment used probe fixes that were also reverted. It does not establish playback correctness for the current tree, the full movie or production GCS. There is currently no stage integration test in the tree.
+
+## 1. Simplify the local stages first
+
+These are suggested changes. Keep the existing stage boundaries and make each change separately so it is easy to review.
+
+### PREPARE
+
+- [ ] **Start with one audio bitrate.** `internal/media/ffmpeg.go` encodes audio at 192 kbps. `prepare/prepare.go` hashes 128 kbps and `finalize/finalize.go` budgets 128 kbps. Define the rate once, derive the FFmpeg argument and hash from it, and use the same value for the master estimate. Check that changing the rate changes the hash.
+- [ ] Pull the cut selection out of `prepare.Run`. Give it duration, keyframe times and requested chunk count. Return increasing cut times. Test one chunk, too few keyframes, and two cuts nearest the same keyframe. Build the manifest from the files actually produced.
+- [ ] Fix `internal/media/probe.go`. Read named timestamps from FFprobe JSON so extra frame metadata cannot break number parsing. Check stream start and duration against actual frames for nonzero starts. A chunk starting at 7s and lasting 8s must end at 15s. Verify manifest write and read together.
+- [ ] Decide which renditions to request. `GetProfilesForVideo` currently returns after the first match. Test a 1080p input requesting both 720p and 1080p.
+- [ ] Measure the full decode of every MP4 in `SplitVideoChunks`. It adds a second decode before encoding. Consider a first-frame check in PREPARE and full decoding in tests if the boundary tests support that change.
+
+### TRANSCODE and FINALIZE
+
+- [ ] **Share one playlist reader.** Compare `transcode.verifyPlaylist` with `finalize.readVideoPlaylist`. Both read a VOD header, pair each duration with a segment name and check the ending. Extract that logic into one small function that reads playlist text and returns ordered duration and filename pairs. Keep path and sequence checks. Test missing durations, unsafe names, duplicate headers and missing end markers.
+- [ ] **Keep file checks in TRANSCODE.** After encoding, use the shared reader and verify each segment exists, is a regular file and is nonempty. Keep the chunk output directory fresh for each attempt.
+- [ ] **Keep FINALIZE small.** Read each partial playlist once, add the chunk folder to each filename, and write the combined playlist. Remove repeated directory and playlist checks once the reader covers them. Keep audio validation separate where the naming rules differ.
+- [ ] **Example.** Two chunks may both contain `segment-720p-000.ts`. FINALIZE writes `chunk_000/segment-720p-000.ts` followed by `chunk_001/segment-720p-000.ts` with the original durations. Test this with only playlist files on disk. Never fetch the TS files to stitch them.
+
+### Local acceptance
+
+- [ ] Use a short synthetic source with continuous audio and three chunks. Check frame count and timestamps across both joins, including a short final chunk. Confirm the MPEG-TS counter reset signal works with the intended players. The signal alone does not prove audio sync.
+- [ ] Run FINALIZE twice and compare playlist contents. Seek across joins, switch quality and check dialogue sync on a real excerpt when ready.
+
+## 2. Wire the worker after the media cleanup
+
+- [ ] Update `cmd/worker` to claim by job ID and stage, renew the task lease during work, cancel on ownership loss and record failures. Use the claimed task's chunk index. Cloud Run's task number is independent of that index.
+- [ ] Remove obsolete job-level claim, lease and recovery calls as their replacements are wired. Decide whether to update or retire `cmd/localrun`. Verify the full build.
+- [ ] Keep network transfers in the worker. PREPARE downloads the source once, creates the thumbnail and uploads private chunks, manifest, thumbnail and continuous audio. Record source generation and portable object keys. Local paths cannot be shared between workers.
+- [ ] TRANSCODE downloads the manifest and its assigned MP4 only. Upload the partial playlists and segments under a unique attempt prefix. Commit the winning prefix only after upload succeeds.
+- [ ] FINALIZE reads the manifest and playlists from the committed outputs only. Resolve the real object paths, upload rendition playlists and publish the master last. Complete the job and invalidate affected caches. Verify references over HTTP before cleaning up intermediates.
+
+## 3. Dispatch and recovery are still open
+
+- [ ] Decide how Lambda launches eligible tasks, limits concurrent work and avoids duplicate launches. The reverted reservation column is absent. No new migration is assumed.
+- [ ] Wake the next stage after a successful transaction. Use scheduled recovery for missed notifications, expired leases and due retries. Decide which layer owns retries to avoid multiplying attempts.
+- [ ] Verify with a disposable database and isolated storage before deployment. Floci S3 and production GCS need separate checks.
+
+## 4. Prove failure recovery on a small input
+
+- [ ] Kill one task during encoding. Verify that completed chunks survive and only unfinished work is retried.
+- [ ] Fail after upload but before the database commit. Confirm orphaned objects cannot become published output.
+- [ ] Simulate an expired lease and a late completion. Confirm the stale worker cannot replace the winning output.
+- [ ] Deliver the same dispatch twice and simulate a missed stage notification. Verify recovery without duplicate publication.
+- [ ] Fail finalization once. Retry it using existing segments without rerunning FFmpeg.
+- [ ] Remove one segment from a test output. Confirm publication is blocked and the affected chunk can be regenerated.
+
+## 5. Freeze the benchmark
 
 The supplied assessment for `video-worker-vgtrj` in `us-central1` reports these measurements. The distributed timings are still unknown.
 
@@ -31,75 +95,6 @@ ffprobe -v error -select_streams v:0 -skip_frame nokey -show_frames \
 - [ ] Keep preset, bitrates, scaling, audio and HLS segment duration fixed during the parallelism experiment. Test preset changes separately.
 - [ ] Log two clocks. Record first execution start through final execution completion for comparison with 79m 29s. Also record upload completion through first playable master playlist, including dispatch delays. Measure this second clock for the original worker too.
 
-## 2. Build a local pipeline in the existing Go project
-
-- [ ] Add a feature flag for distributed mode. Default to the current single-worker path. Give each test run its own output prefix.
-- [ ] Keep one worker binary and Docker image. Route `WORKER_MODE` in `cmd/worker/main.go` to separate packages under `internal/worker/` for `prepare`, `transcode` and `finalize`. Share storage, FFmpeg and logging helpers.
-- [ ] Add a local runner that invokes the same packages against files. Use a 10–15 minute sample with dialogue and fast motion. Start with three chunks and two concurrent processes.
-
-### Prepare
-
-- [ ] Choose boundaries near equal time intervals at independently decodable source keyframes. Stream-copy video into chunks. Verify each chunk decodes from its first frame. If a cut is unsafe, move it or use overlapping decode with exact trimming.
-- [ ] Write an immutable manifest with source generation, encoding settings hash, chunk ID, input path, actual start and exclusive end timestamps, time base and expected renditions. Use the actual number of chunks produced.
-- [ ] Confirm that the planned intervals cover the entire source once, with no gaps or overlaps. Include the final partial interval.
-- [ ] Upload each closed chunk and release its local storage promptly. Measure peak memory with the raw input present.
-- [ ] Encode audio once on the source timeline. For the first prototype, run it during preparation and measure it separately. If audio delays video dispatch, move it to an independent task that can overlap video encoding.
-
-### Transcode
-
-- [ ] Extract the current 720p and 1080p encoding logic. Decode each chunk once and feed both renditions where practical.
-- [ ] Map each task index through the execution's immutable list of chunk IDs. For a retry list of `[7,15,23]`, task 0 processes chunk 7. Never claim another movie from a chunk task.
-- [ ] Align output keyframes across renditions. Preserve the source presentation timeline or restore the measured offset after local timestamp resets. Check actual output timestamps with ffprobe.
-- [ ] Write segments and partial playlists under `jobs/{job}/runs/{run}/chunks/{chunk}/attempts/{attempt}/`. Validate every referenced object before committing the winning attempt.
-
-### Finalize
-
-- [ ] Require complete audio and every expected chunk for both renditions. Reject missing, duplicate or mismatched outputs.
-- [ ] Assemble each rendition in numeric chunk order. Rewrite segment URIs, preserve actual EXTINF durations, calculate a valid shared target duration and emit one header and one ENDLIST per playlist.
-- [ ] Verify timestamp continuity, including MPEG-TS continuity at joins. If independent muxers reset timestamps or counters, fix packaging or signal discontinuities consistently across audio and video. A playlist edit alone cannot correct audio drift.
-- [ ] Write rendition and audio playlists first. Publish the master last under a versioned path. Keep the current published version until validation succeeds.
-
-**Local acceptance**
-
-- [ ] Decode the complete result and check for missing or duplicated frames around both joins. Compare total frames and audio offsets with the baseline.
-- [ ] Seek before and after both joins, switch quality at a join and check lip sync near the start, middle and end. Repeat with a short final chunk.
-- [ ] Run finalization twice. Both runs must reference the same validated outputs without duplicate segments.
-
-## 3. Extend PostgreSQL and recovery
-
-- [ ] Add parent stage, run ID, source generation, manifest URI, expected chunk count, audio status and published output URI. Keep stage separate from retry status so recovery resumes the correct step.
-- [ ] Add `job_chunks` with a unique key on `(job_id, run_id, chunk_index)`. Store status, attempts, execution ID, ownership token, lease expiry, output URI, timestamps and last error.
-- [ ] Persist each dispatch's stage, ordered chunk IDs, unique dispatch ID and Cloud Run execution name when available. Insert chunks and mark the parent ready in one transaction.
-- [ ] Reuse existing lease and heartbeat logic per active worker. Do not let the parent expire just because preparation exited. The scheduler should reconcile the active execution and individual leases.
-- [ ] Claim each chunk atomically. Accept completion only from its current unexpired owner. A duplicate task must not overwrite a successful result.
-- [ ] Advance to finalization with one conditional database update after every required output is committed. Guard publication with the current run ID.
-
-## 4. Wire the existing Lambdas and Cloud Run Jobs
-
-Use one Artifact Registry image digest and three Terraform job definitions. Treat resource sizes as initial test settings.
-
-| Mode | Tasks | Initial resources per task | Starting retry limit |
-|---|---:|---|---:|
-| Prepare | 1 | 2 vCPU, 8 GiB | 1 |
-| Transcode | Actual chunk count | See benchmark matrix | 1 |
-| Finalize | 1 | 1 vCPU, 2 GiB | 2 |
-
-- [ ] Keep all stages in the bucket's region. Set timeouts above the slowest observed task with headroom. Check CPU, memory, database connection limits and remaining monthly budget before scaling.
-- [ ] Have the upload dispatcher launch preparation for the specific job ID. Pass only IDs and manifest references between stages.
-- [ ] After preparation commits, invoke the existing dispatcher immediately. Launch one transcode execution with task count equal to the pending assignment list length.
-- [ ] After the final required output commits, trigger finalization immediately through the same dispatcher. Measure dispatch latency. Avoid waiting for a scheduled tick on the normal path.
-- [ ] Keep the scheduled Lambda as recovery. Check existing ready stages, lost dispatches and expired leases even when no new records changed. Reconcile uncertain launches before retrying.
-- [ ] Let Cloud Run retry individual failures first. After an execution ends, create a new assignment list containing only unfinished chunks. Cap total attempts across executions and stop on permanent errors.
-
-## 5. Prove failure recovery on a small input
-
-- [ ] Kill one task during encoding. Verify that completed chunks survive and only unfinished work is retried.
-- [ ] Fail after upload but before the database commit. Confirm orphaned objects cannot become published output.
-- [ ] Simulate an expired lease and a late completion. Confirm the stale worker cannot replace the winning output.
-- [ ] Deliver the same dispatch twice and simulate a missed stage notification. Verify recovery without duplicate publication.
-- [ ] Fail finalization once. Retry it using existing segments without rerunning FFmpeg.
-- [ ] Remove one segment from a test output. Confirm publication is blocked and the affected chunk can be regenerated.
-
 ## 6. Race the same movie
 
 - [ ] First test one easy, one average and one difficult interval on each candidate CPU size. Record throughput, startup, peak memory and output quality. Eliminate configurations that cannot meet the target.
@@ -123,7 +118,7 @@ Use one Artifact Registry image digest and three Terraform job definitions. Trea
 
 - [ ] Choose the fastest repeatable run with correct playback, successful recovery and acceptable spend. Suggested initial CPU guardrail is 41,433 vCPU-s per movie, about 10% above baseline. Track memory separately.
 - [ ] Validate the full movie at every join automatically and inspect the hardest scenes manually. Compare output bitrate, size, resolution switching and audio sync with the original.
-- [ ] Enable distributed mode for one test upload. Roll back by disabling the feature flag and retaining the previous master playlist if validation fails.
+- [ ] Enable distributed mode for one test upload. Keep the previous master available and verify the rollback path before wider use.
 - [ ] Clean up only unreferenced intermediate files after publication and the recovery window. Never delete segments referenced by the published playlists.
 
 **Decision record**

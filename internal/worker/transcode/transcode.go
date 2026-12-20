@@ -2,70 +2,126 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/stillroom-cinema/stillroom-engine/internal/media"
+	"github.com/stillroom-cinema/stillroom-engine/internal/utils/filesystem"
 	"github.com/stillroom-cinema/stillroom-engine/internal/worker"
 )
 
-// Run transcodes a single video chunk from manifest.json into HLS segments and playlists.
-func Run(ctx context.Context, workDir string, chunkIndex int) error {
-	manifest, err := worker.ReadManifest(filepath.Join(workDir, "manifest.json"))
+type Input struct {
+	Manifest   *worker.Manifest
+	ChunkIndex int
+	InputPath  string
+	OutputDir  string
+}
+
+type Result struct {
+	ChunkIndex int
+	OutputDir  string
+	Playlists  []string
+}
+
+func validateInput(input *Input) error {
+	if input == nil {
+		return errors.New("input can't be empty")
+	}
+
+	if input.Manifest == nil {
+		return errors.New("manifest can't be empty")
+	}
+
+	if input.ChunkIndex < 0 || input.ChunkIndex >= len(input.Manifest.Chunks) {
+		return errors.New("chunk index out of range")
+	}
+
+	if input.Manifest.Chunks[input.ChunkIndex].ChunkIndex != input.ChunkIndex {
+		return errors.New("manifest chunk index does not match requested chunk")
+	}
+
+	if strings.TrimSpace(input.InputPath) == "" {
+		return errors.New("input path can't be empty")
+	}
+
+	if strings.TrimSpace(input.OutputDir) == "" {
+		return errors.New("output directory can't be empty")
+	}
+
+	info, err := os.Stat(input.InputPath)
 	if err != nil {
-		return fmt.Errorf("failed to read manifest: %w", err)
-	}
-
-	if chunkIndex < 0 || chunkIndex >= len(manifest.Chunks) {
-		return fmt.Errorf("chunk index %d out of range (0..%d)", chunkIndex, len(manifest.Chunks)-1)
-	}
-
-	chunk := manifest.Chunks[chunkIndex]
-	profiles := media.GetProfilesForVideo(manifest.Video.Height)
-	chunkOutDir := filepath.Join(workDir, "hls", fmt.Sprintf("chunk_%03d", chunkIndex))
-
-	if err := media.TranscodeVideoChunkHLS(ctx, chunk.InputPath, chunkOutDir, profiles); err != nil {
 		return err
 	}
 
-	for _, rendition := range manifest.ExpectedRenditions {
-		playlistPath := filepath.Join(chunkOutDir, fmt.Sprintf("playlist-%s.m3u8", rendition))
-		if err := verifyPlaylistSegments(playlistPath, chunkOutDir); err != nil {
-			return fmt.Errorf("chunk %d rendition %s verification failed: %w", chunkIndex, rendition, err)
-		}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("input must be a nonempty regular file")
 	}
 
+	entries, err := os.ReadDir(input.OutputDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if len(entries) != 0 {
+		return errors.New("output directory must be empty")
+	}
 	return nil
 }
 
-func verifyPlaylistSegments(playlistPath, chunkOutDir string) error {
-	data, err := os.ReadFile(playlistPath)
+func Run(ctx context.Context, input *Input) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateInput(input); err != nil {
+		return nil, err
+	}
+
+	hlsProfiles, err := media.ResolveProfiles(input.Manifest.ExpectedRenditions)
 	if err != nil {
-		return fmt.Errorf("missing playlist %s: %w", playlistPath, err)
+		return nil, err
 	}
 
-	segmentCount := 0
-	for _, rawLine := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		segPath := filepath.Join(chunkOutDir, line)
-		info, err := os.Stat(segPath)
+	err = media.TranscodeVideoChunkHLS(ctx, input.InputPath, input.OutputDir, hlsProfiles)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("transcode chunk %d: %w", input.ChunkIndex, err)
+	}
+
+	playlists := make([]string, 0, len(hlsProfiles))
+
+	for _, profile := range hlsProfiles {
+		segments, err := filesystem.ReadVideoPlaylist(ctx, input.OutputDir, profile.Name)
 		if err != nil {
-			return fmt.Errorf("missing segment %s: %w", segPath, err)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, fmt.Errorf("verify chunk %d rendition %s: %w", input.ChunkIndex, profile.Name, err)
 		}
-		if info.Size() == 0 {
-			return fmt.Errorf("empty segment %s", segPath)
+		for _, segment := range segments {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := filesystem.CheckFile(filepath.Join(input.OutputDir, segment.Filename)); err != nil {
+				return nil, fmt.Errorf("verify chunk %d rendition %s segment %q: %w", input.ChunkIndex, profile.Name, segment.Filename, err)
+			}
 		}
-		segmentCount++
+		playlists = append(playlists, fmt.Sprintf("playlist-%s.m3u8", profile.Name))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	if segmentCount == 0 {
-		return fmt.Errorf("playlist %s references zero segments", playlistPath)
-	}
-
-	return nil
+	return &Result{
+		ChunkIndex: input.ChunkIndex,
+		OutputDir:  input.OutputDir,
+		Playlists:  playlists,
+	}, nil
 }

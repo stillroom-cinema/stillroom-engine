@@ -43,6 +43,7 @@ services:
     image: floci/floci-ui
     ports:
       - 4500:4500
+    restart: unless-stopped
     environment:
       FLOCI_ENDPOINT: http://floci:4566
       AWS_ENDPOINT_URL: http://floci:4566

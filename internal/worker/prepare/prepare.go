@@ -104,7 +104,7 @@ func Run(ctx context.Context, inputPath, workDir, runId string, targetChunks int
 		expectedRenditions = append(expectedRenditions, p.Name)
 		fmt.Fprintf(hasher, "%s:%dx%d:%s:%s:%s;", p.Name, p.Width, p.Height, p.VideoBitrate, p.MaxRate, p.BufSize)
 	}
-	fmt.Fprintf(hasher, "hls_time=5")
+	fmt.Fprintf(hasher, "hls_time=5;copyts=1;offset=1;audio=192k;initial_discontinuity=1")
 
 	manifest := &worker.Manifest{
 		RunID:              runId,

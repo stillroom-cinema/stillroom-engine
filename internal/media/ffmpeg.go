@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -41,6 +42,29 @@ type HLSProfile struct {
 var DefaultProfiles = []HLSProfile{
 	{Name: "720p", Width: 1280, Height: 720, VideoBitrate: "2500k", MaxRate: "2800k", BufSize: "5600k"},
 	{Name: "1080p", Width: 1920, Height: 1080, VideoBitrate: "5000k", MaxRate: "5500k", BufSize: "11000k"},
+}
+
+// ResolveProfiles returns the requested HLS profiles in rendition order.
+func ResolveProfiles(renditions []string) ([]HLSProfile, error) {
+	if len(renditions) == 0 {
+		return nil, errors.New("renditions are empty")
+	}
+
+	available := make(map[string]HLSProfile, len(DefaultProfiles))
+	for _, profile := range DefaultProfiles {
+		available[profile.Name] = profile
+	}
+
+	profiles := make([]HLSProfile, 0, len(renditions))
+	for _, rendition := range renditions {
+		profile, ok := available[rendition]
+		if !ok {
+			return nil, fmt.Errorf("unknown or duplicate rendition %q", rendition)
+		}
+		profiles = append(profiles, profile)
+		delete(available, rendition)
+	}
+	return profiles, nil
 }
 
 func GetProfilesForVideo(videoHeight int) []HLSProfile {
@@ -241,6 +265,7 @@ func SplitVideoChunks(ctx context.Context, inputPath string, outputDir string, s
 		}
 		args = append(args,
 			"-f", "segment",
+			"-avoid_negative_ts", "disabled",
 			"-segment_times", strings.Join(times, ","),
 			filepath.Join(outputDir, "parts_%03d.mp4"),
 		)
@@ -307,6 +332,9 @@ func TranscodeAudioHLS(ctx context.Context, inputPath, outputDir string, audioMe
 	args = append(args,
 		"-var_stream_map", strings.Join(streamMaps, " "),
 		"-f", "hls",
+		// Keep one source clock. Leave room for negative encoder delay at the start.
+		"-output_ts_offset", "1",
+		"-hls_segment_options", "mpegts_copyts=1",
 		"-hls_playlist_type", "vod",
 		"-hls_time", "5",
 		"-hls_list_size", "0",
@@ -352,7 +380,7 @@ func TranscodeVideoChunkHLS(ctx context.Context, inputPath, outputDir string, pr
 		"-c:v", videoEncoder,
 		"-profile:v", "high",
 		"-pix_fmt", "yuv420p",
-		"-force_key_frames", "expr:gte(t,n_forced*5)",
+		"-force_key_frames", "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+5))",
 	)
 
 	if videoEncoder == "libx264" {
@@ -367,6 +395,9 @@ func TranscodeVideoChunkHLS(ctx context.Context, inputPath, outputDir string, pr
 		"-hls_list_size", "0",
 		"-threads", "0",
 		"-f", "hls",
+		// Keep one source clock. Leave room for negative encoder delay at the start.
+		"-output_ts_offset", "1",
+		"-hls_segment_options", "mpegts_copyts=1:mpegts_flags=+initial_discontinuity", // Signal fresh TS counters per worker.
 		"-hls_playlist_type", "vod",
 		"-hls_time", "5",
 		"-hls_flags", "independent_segments",
