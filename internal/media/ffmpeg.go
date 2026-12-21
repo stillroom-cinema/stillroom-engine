@@ -73,7 +73,7 @@ func GetProfilesForVideo(videoHeight int) []HLSProfile {
 
 func getProfilesForVideo(videoHeight int) []HLSProfile {
 	var profiles []HLSProfile
-	for _, profile := range slices.Backward(DefaultProfiles) {
+	for _, profile := range DefaultProfiles {
 		if videoHeight >= profile.Height {
 			profiles = append(profiles, profile)
 			return profiles

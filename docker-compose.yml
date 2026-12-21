@@ -36,7 +36,8 @@ services:
     restart: unless-stopped
     environment:
       FLOCI_GCP_SERVICES_CLOUDRUN_MOCK: false
-      FLOCI_GCP_SERVICES_DOCKER_NETWORK: video-engine_default
+      FLOCI_GCP_SERVICES_DOCKER_NETWORK: stillroom-engine_default
+      FLOCI_GCP_STORAGE_MODE: hybrid
 
   # Floci UI
   floci-ui:

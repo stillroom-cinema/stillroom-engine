@@ -120,17 +120,17 @@ wait_for_services() {
   local i
 
   log "Waiting for Postgres, Floci, and Floci-GCP..."
-  for i in $(seq 1 30); do
-    if COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT" docker compose -f "$REPO_ROOT/docker-compose.yml" \
-      exec -T database pg_isready -U postgres -d default >/dev/null 2>&1; then
+  for i in $(seq 1 45); do
+    if docker compose -f "$REPO_ROOT/docker-compose.yml" \
+      exec -T database pg_isready -h 127.0.0.1 -p 5432 -U postgres -d default >/dev/null 2>&1; then
       break
     fi
-    [[ "$i" -eq 30 ]] && fail "Postgres did not become ready in time"
+    [[ "$i" -eq 45 ]] && fail "Postgres did not become ready in time"
     sleep 1
   done
 
   for i in $(seq 1 30); do
-    if curl -sS -o /dev/null "$floci_endpoint"; then
+    if curl -s -o /dev/null "$floci_endpoint"; then
       break
     fi
     [[ "$i" -eq 30 ]] && fail "Floci ($floci_endpoint) did not become reachable in time"
@@ -138,7 +138,7 @@ wait_for_services() {
   done
 
   for i in $(seq 1 30); do
-    if curl -sS -o /dev/null "$gcp_endpoint"; then
+    if curl -s -o /dev/null "$gcp_endpoint"; then
       break
     fi
     [[ "$i" -eq 30 ]] && fail "Floci-GCP ($gcp_endpoint) did not become reachable in time"
@@ -237,18 +237,20 @@ upsert_cloud_run_job() {
   local job_stage="$5"
   local cpu="$6"
   local memory="$7"
-  local storage_provider="$8"
-  local bucket="$9"
-  local aws_region="${10}"
-  local s3_key="${11}"
-  local s3_secret="${12}"
-  local cdn_url="${13}"
+  local parallelism="$8"
+  local storage_provider="$9"
+  local bucket="${10}"
+  local aws_region="${11}"
+  local s3_key="${12}"
+  local s3_secret="${13}"
+  local cdn_url="${14}"
 
   local payload="$TMP_DIR/${job_id}.json"
   jq -n \
     --arg image "$WORKER_IMAGE" \
     --arg cpu "$cpu" \
     --arg memory "$memory" \
+    --argjson parallelism "$parallelism" \
     --arg db_url "$DOCKER_DB_URL" \
     --arg redis_url "$DOCKER_REDIS_URL" \
     --arg storage_provider "$storage_provider" \
@@ -261,10 +263,11 @@ upsert_cloud_run_job() {
     --arg job_stage "$job_stage" \
     '{
       template: {
-        parallelism: 1,
+        parallelism: $parallelism,
         taskCount: 1,
         template: {
           maxRetries: 0,
+          timeout: "3600s",
           containers: [
             {
               image: $image,
@@ -274,19 +277,21 @@ upsert_cloud_run_job() {
                   memory: $memory
                 }
               },
-              env: [
-                { name: "PORT", value: "8080" },
-                { name: "ENV", value: "development" },
-                { name: "DB_URL", value: $db_url },
-                { name: "REDIS_URL", value: $redis_url },
-                { name: "STORAGE_PROVIDER", value: $storage_provider },
-                { name: "AWS_DEFAULT_REGION", value: $aws_region },
-                { name: "AWS_BUCKET", value: $bucket },
-                { name: "AWS_CDN_BASE_URL", value: $cdn_url },
-                { name: "AWS_S3_ACCESS_KEY_ID", value: $s3_key },
-                { name: "AWS_S3_SECRET_ACCESS_KEY", value: $s3_secret },
-                { name: "AWS_S3_ENDPOINT", value: $s3_endpoint }
-              ] + (if $job_stage != "" then [{ name: "JOB_STAGE", value: $job_stage }] else [] end)
+              env: (
+                [
+                  { name: "PORT", value: "8080" },
+                  { name: "ENV", value: "development" },
+                  { name: "DB_URL", value: $db_url },
+                  { name: "REDIS_URL", value: $redis_url },
+                  { name: "STORAGE_PROVIDER", value: $storage_provider },
+                  { name: "AWS_DEFAULT_REGION", value: $aws_region },
+                  { name: "AWS_BUCKET", value: $bucket },
+                  { name: "AWS_CDN_BASE_URL", value: $cdn_url },
+                  { name: "AWS_S3_ACCESS_KEY_ID", value: $s3_key },
+                  { name: "AWS_S3_SECRET_ACCESS_KEY", value: $s3_secret },
+                  { name: "AWS_S3_ENDPOINT", value: $s3_endpoint }
+                ] + (if $job_stage != "" then [{ name: "JOB_STAGE", value: $job_stage }] else [] end)
+              )
             }
           ]
         }
@@ -455,20 +460,30 @@ main() {
   local gcp_project="${GCP_PROJECT_ID:-floci-local}"
   local gcp_region="${GCP_REGION:-asia-south1}"
 
-  COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-video-engine}"
   WORKER_IMAGE="${WORKER_IMAGE:-video-engine-worker:latest}"
   DOCKER_DB_URL="${DOCKER_DB_URL:-postgres://postgres:1234@database:5432/default?sslmode=disable}"
   DOCKER_REDIS_URL="${DOCKER_REDIS_URL:-redis://redis:6379/0}"
   DOCKER_FLOCI_ENDPOINT="${DOCKER_FLOCI_ENDPOINT:-http://floci:4566}"
 
-  log "Starting local containers via docker compose (project '$COMPOSE_PROJECT')..."
-  COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT" docker compose -f "$REPO_ROOT/docker-compose.yml" up -d
+  log "Starting local containers via docker compose..."
+  docker compose -f "$REPO_ROOT/docker-compose.yml" up -d
 
   wait_for_services "$floci_endpoint" "$gcp_endpoint"
 
   if [[ -n "$db_url" ]]; then
     log "Running database migrations..."
-    (cd "$REPO_ROOT" && go run ./cmd/migrate up)
+    local migrate_out migrate_rc=0
+    migrate_out="$(cd "$REPO_ROOT" && go run ./cmd/migrate up 2>&1)" || migrate_rc=$?
+    if [[ "$migrate_rc" -ne 0 ]]; then
+      if printf '%s' "$migrate_out" | grep -q 'no change'; then
+        log "Database migrations already up to date"
+      else
+        printf '%s\n' "$migrate_out" >&2
+        fail "Database migration failed"
+      fi
+    else
+      printf '%s\n' "$migrate_out"
+    fi
   fi
 
   ensure_bucket "$storage_provider" "$bucket" "$aws_region" "$s3_endpoint" "$s3_key" "$s3_secret" "$gcp_region"
@@ -478,10 +493,10 @@ main() {
 
   local gcp_job_name="${GCP_JOB_NAME:-video-worker}"
 
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "$gcp_job_name"         ""          "4000m" "4Gi" "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-prepare"   "PREPARE"   "4000m" "4Gi" "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-transcode" "TRANSCODE" "4000m" "4Gi" "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-finalize"  "FINALIZE"  "1000m" "1Gi" "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "$gcp_job_name"         ""          "4000m" "4Gi" 2 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-prepare"   "PREPARE"   "4000m" "4Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-transcode" "TRANSCODE" "4000m" "4Gi" 2 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-finalize"  "FINALIZE"  "1000m" "1Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
 
   log "Building Lambda bundles..."
   build_lambda_zip "./cmd/dispatcher" "$REPO_ROOT/build/dispatcher.zip"

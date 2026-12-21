@@ -150,6 +150,16 @@ func (vs *VideoService) GetUploadUrl(ctx context.Context, videoId string) (strin
 	return url, nil
 }
 
+func (vs *VideoService) dispatchPrepare(ctx context.Context, jobID string) {
+	if err := vs.dispatcher.Dispatch(ctx, jobID, types.Prepare); err != nil {
+		vs.logger.Error("failed to trigger prepare", "job_id", jobID, "error", err)
+		return
+	}
+	if err := vs.jobRepo.MarkJobDispatched(ctx, jobID, types.Prepare); err != nil {
+		vs.logger.Warn("failed to mark prepare dispatched", "job_id", jobID, "error", err)
+	}
+}
+
 func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) error {
 	key := fmt.Sprintf("%s", videoId)
 	exists, size, err := vs.storage.CheckObjectExists(ctx, key)
@@ -179,9 +189,7 @@ func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) e
 
 	// Send video id to queue
 	if created {
-		if err = vs.dispatcher.Dispatch(ctx, job.ID, types.Prepare); err != nil {
-			vs.logger.Error("failed to trigger prepare", "job_id", job.ID, "error", err)
-		}
+		vs.dispatchPrepare(ctx, job.ID)
 	}
 
 	return nil
@@ -342,9 +350,7 @@ func (vs *VideoService) CompleteMultiPartUpload(ctx context.Context, uploadId st
 	}
 
 	if created {
-		if err = vs.dispatcher.Dispatch(ctx, job.ID, types.Prepare); err != nil {
-			vs.logger.Error("failed to trigger prepare", "job_id", job.ID, "error", err)
-		}
+		vs.dispatchPrepare(ctx, job.ID)
 		vs.logger.Info("event dispatched", "video id", key)
 	}
 

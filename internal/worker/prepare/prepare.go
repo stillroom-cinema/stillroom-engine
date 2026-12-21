@@ -13,7 +13,26 @@ import (
 	"github.com/stillroom-cinema/stillroom-engine/internal/worker"
 )
 
-func Run(ctx context.Context, inputPath, workDir, runId string, targetChunks int) (*worker.Manifest, error) {
+const (
+	targetChunkDurationSeconds = 9 * 60.0 // 9 minutes (midpoint of 8-10 min sweet spot)
+	maxTargetChunks            = 35
+)
+
+func calculateTargetChunks(durationSeconds float64) int {
+	if durationSeconds <= 0 {
+		return 1
+	}
+	chunks := int(math.Round(durationSeconds / targetChunkDurationSeconds))
+	if chunks < 1 {
+		return 1
+	}
+	if chunks > maxTargetChunks {
+		return maxTargetChunks
+	}
+	return chunks
+}
+
+func Run(ctx context.Context, inputPath, workDir, runId string) (*worker.Manifest, error) {
 	chunksDir := filepath.Join(workDir, "chunks")
 	if err := os.MkdirAll(chunksDir, 0755); err != nil {
 		return nil, err
@@ -28,6 +47,8 @@ func Run(ctx context.Context, inputPath, workDir, runId string, targetChunks int
 	if err != nil {
 		return nil, err
 	}
+
+	targetChunks := calculateTargetChunks(videoMetadata.Duration)
 
 	keyframes, err := media.ProbeKeyFrames(ctx, inputPath)
 	if err != nil {

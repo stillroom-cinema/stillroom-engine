@@ -143,18 +143,62 @@ const eligibleTaskConditions = `
 	AND t.next_retry_at <= now()
 	AND t.attempt_count < t.max_attempts`
 
-// ListEligibleTaskGroups returns one group per job and stage, earliest due first.
-func (tr *TaskRepository) ListEligibleTaskGroups(ctx context.Context, limit int) ([]types.EligibleTaskGroup, error) {
-	const query = `
-		SELECT t.job_id, t.task_type, COUNT(*)
-		FROM transcoding_tasks AS t
-		JOIN transcoding_jobs AS j ON j.id = t.job_id
-		WHERE ` + eligibleTaskConditions + `
-		GROUP BY t.job_id, t.task_type
-		ORDER BY MIN(t.next_retry_at), t.job_id, t.task_type
-		LIMIT $1`
+// ClaimEligibleTaskGroups atomically reserves ready job/stage groups that have no active PROCESSING
+// task and are outside the dispatch cooldown, preventing overlapping Cloud Run executions.
+func (tr *TaskRepository) ClaimEligibleTaskGroups(
+	ctx context.Context,
+	limit int,
+	dispatchCooldown time.Duration,
+) ([]types.EligibleTaskGroup, error) {
+	if limit <= 0 {
+		limit = 2
+	}
+	if dispatchCooldown < 0 {
+		dispatchCooldown = 0
+	}
+	cooldownUS := dispatchCooldown.Microseconds()
 
-	rows, err := tr.db.QueryContext(ctx, query, limit)
+	const query = `
+		WITH candidates AS (
+			SELECT j.id, j.stage, COUNT(*)::int AS task_count, MIN(t.next_retry_at) AS earliest_due
+			FROM transcoding_jobs AS j
+			JOIN transcoding_tasks AS t ON t.job_id = j.id
+			WHERE ` + eligibleTaskConditions + `
+			  AND (j.last_dispatched_at IS NULL OR j.last_dispatched_at <= now() - $2::bigint * interval '1 microsecond')
+			  AND NOT EXISTS (
+			      SELECT 1
+			      FROM transcoding_tasks AS p
+			      WHERE p.job_id = j.id
+			        AND p.task_type = j.stage
+			        AND p.status = 'PROCESSING'
+			  )
+			GROUP BY j.id, j.stage
+			ORDER BY earliest_due, j.id, j.stage
+			LIMIT $1
+		),
+		claimed AS (
+			UPDATE transcoding_jobs AS j
+			SET last_dispatched_at = now(),
+			    updated_at = now()
+			FROM candidates AS c
+			WHERE j.id = c.id
+			  AND j.stage = c.stage
+			  AND j.status IN ('PENDING', 'PROCESSING')
+			  AND (j.last_dispatched_at IS NULL OR j.last_dispatched_at <= now() - $2::bigint * interval '1 microsecond')
+			  AND NOT EXISTS (
+			      SELECT 1
+			      FROM transcoding_tasks AS p
+			      WHERE p.job_id = j.id
+			        AND p.task_type = j.stage
+			        AND p.status = 'PROCESSING'
+			  )
+			RETURNING j.id, j.stage, c.task_count, c.earliest_due
+		)
+		SELECT id, stage, task_count
+		FROM claimed
+		ORDER BY earliest_due, id, stage`
+
+	rows, err := tr.db.QueryContext(ctx, query, limit, cooldownUS)
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +216,16 @@ func (tr *TaskRepository) ListEligibleTaskGroups(ctx context.Context, limit int)
 		return nil, err
 	}
 	return groups, nil
+}
+
+// ClearJobDispatch resets last_dispatched_at if a Cloud Run launch fails so the next tick can retry.
+func (tr *TaskRepository) ClearJobDispatch(ctx context.Context, jobID string, stage types.JobStage) error {
+	const query = `
+		UPDATE transcoding_jobs
+		SET last_dispatched_at = NULL, updated_at = now()
+		WHERE id = $1 AND stage = $2`
+	_, err := tr.db.ExecContext(ctx, query, jobID, stage)
+	return err
 }
 
 func (tr *TaskRepository) ClaimNextTask(ctx context.Context, input *types.ClaimTaskInput) (*types.TranscodingTask, error) {

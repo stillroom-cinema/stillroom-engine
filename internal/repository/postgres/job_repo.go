@@ -28,7 +28,7 @@ type rowScanner interface {
 const jobSelectColumns = `
 	id, video_id, source_generation, source_object_key,
 	status, created_at, updated_at, result_manifest_key,
-	result_thumbnail_key, started_at, finished_at, stage, manifest_key, total_chunks
+	result_thumbnail_key, started_at, finished_at, stage, manifest_key, total_chunks, last_dispatched_at
 `
 
 func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
@@ -48,6 +48,7 @@ func scanTranscodingJob(s rowScanner) (*types.TranscodingJob, error) {
 		&job.Stage,
 		&job.ManifestKey,
 		&job.TotalChunks,
+		&job.LastDispatchedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -511,6 +512,7 @@ func (jbr *JobRepository) CompletePrepare(ctx context.Context, input *types.Comp
 			status = 'PROCESSING',
 			manifest_key = $2,
 			total_chunks = $3,
+			last_dispatched_at = NULL,
 			started_at = COALESCE(started_at, now()),
 			updated_at = clock_timestamp()
 		WHERE id = $1
@@ -641,7 +643,9 @@ func (jbr *JobRepository) CompleteTranscode(ctx context.Context, input *types.Co
 
 	const advanceQuery = `
 		UPDATE transcoding_jobs
-		SET stage = 'FINALIZE', updated_at = clock_timestamp()
+		SET stage = 'FINALIZE',
+		    last_dispatched_at = NULL,
+		    updated_at = clock_timestamp()
 		WHERE id = $1 AND stage = 'TRANSCODE' AND status = 'PROCESSING'
 	`
 	result, err := tx.ExecContext(ctx, advanceQuery, lockedJobID)
@@ -656,4 +660,22 @@ func (jbr *JobRepository) CompleteTranscode(ctx context.Context, input *types.Co
 		return errors.New("failed to advance job stage to FINALIZE")
 	}
 	return tx.Commit()
+}
+
+// MarkJobDispatched records an immediate wake dispatch if no dispatch has been stamped for the current stage yet.
+func (jbr *JobRepository) MarkJobDispatched(ctx context.Context, jobID string, stage types.JobStage) error {
+	parsedID, err := uuid.Parse(jobID)
+	if err != nil || parsedID == uuid.Nil {
+		return errors.New("invalid job ID")
+	}
+
+	const query = `
+		UPDATE transcoding_jobs
+		SET last_dispatched_at = now(), updated_at = now()
+		WHERE id = $1
+		  AND stage = $2
+		  AND status IN ('PENDING', 'PROCESSING')
+		  AND last_dispatched_at IS NULL`
+	_, err = jbr.db.ExecContext(ctx, query, parsedID.String(), stage)
+	return err
 }

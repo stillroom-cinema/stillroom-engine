@@ -18,7 +18,6 @@ import (
 func newPrepareHandler(
 	storageRepo storage.StorageRepository,
 	jobRepo *postgres.JobRepository,
-	targetChunks int,
 ) stageHandler {
 	return func(ctx context.Context, job *types.TranscodingJob, task *types.TranscodingTask) error {
 		if task.ExecutionToken == nil || *task.ExecutionToken == "" {
@@ -39,7 +38,7 @@ func newPrepareHandler(
 		}
 
 		outputDir := filepath.Join(workDir, "output")
-		manifest, err := prepare.Run(ctx, localSourcePath, outputDir, token, targetChunks)
+		manifest, err := prepare.Run(ctx, localSourcePath, outputDir, token)
 		if err != nil {
 			return fmt.Errorf("prepare media: %w", err)
 		}

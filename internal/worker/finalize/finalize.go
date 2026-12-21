@@ -275,7 +275,7 @@ func writeMasterPlaylist(ctx context.Context, dir string, profiles []media.HLSPr
 			bandwidth += 192000
 			audio = `,AUDIO="audio"`
 		}
-		fmt.Fprintf(&master, "#EXT-X-STREAM-INF:BANDWIDTH=%d%s\n%s.m3u8\n", bandwidth*11/10, audio, profile.Name)
+		fmt.Fprintf(&master, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d%s\n%s.m3u8\n", bandwidth*11/10, profile.Width, profile.Height, audio, profile.Name)
 	}
 	return os.WriteFile(filepath.Join(dir, "master.m3u8"), []byte(master.String()), 0644)
 }

@@ -318,6 +318,12 @@ func newFinalizeHandler(storageRepo storage.StorageRepository, jobRepo *postgres
 
 		invalidateVideoCaches(postCommitCtx, videoCache, logger, job.VideoId, seasonID)
 		cleanupIntermediatePrefixes(postCommitCtx, storageRepo, logger, job.ID)
+
+		if sourceKey := strings.TrimSpace(job.SourceObjectKey); sourceKey != "" {
+			if err := storageRepo.DeleteObject(postCommitCtx, sourceKey); err != nil {
+				logger.Warn("failed to delete source object", "video_id", job.VideoId, "key", sourceKey, "error", err)
+			}
+		}
 		return nil
 	}
 }

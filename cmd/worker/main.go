@@ -196,7 +196,7 @@ func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	}
 
 	handlers := stageHandlers{
-		prepare:   newPrepareHandler(storageRepo, jobRepo, 3),
+		prepare:   newPrepareHandler(storageRepo, jobRepo),
 		transcode: newTranscode(storageRepo, jobRepo),
 		finalize:  newFinalizeHandler(storageRepo, jobRepo, taskRepo, redisCache, logger),
 	}

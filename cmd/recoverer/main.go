@@ -45,12 +45,12 @@ func main() {
 
 		logger.Info(fmt.Sprintf("updated jobs count %d", recovered))
 
-		groups, err := taskRepo.ListEligibleTaskGroups(ctx, cfg.MaxDispatches)
+		groups, err := taskRepo.ClaimEligibleTaskGroups(ctx, cfg.MaxDispatches, 90*time.Second)
 		if err != nil {
-			return fmt.Errorf("list eligible task groups: %w", err)
+			return fmt.Errorf("claim eligible task groups: %w", err)
 		}
 
-		for _, group := range groups {
+		for i, group := range groups {
 			opName, resourceName, err := dispatcher.RunCloudRunJob(
 				ctx,
 				jobsClient,
@@ -62,7 +62,12 @@ func main() {
 				group.TaskCount,
 			)
 			if err != nil {
-				return fmt.Errorf("disptch job %s stage %s: %w", group.JobID, group.Stage, err)
+				for _, rem := range groups[i:] {
+					if clearErr := taskRepo.ClearJobDispatch(ctx, rem.JobID, rem.Stage); clearErr != nil {
+						logger.Warn("failed to clear job dispatch after launch error", "job_id", rem.JobID, "stage", rem.Stage, "error", clearErr)
+					}
+				}
+				return fmt.Errorf("dispatch job %s stage %s: %w", group.JobID, group.Stage, err)
 			}
 
 			logger.Info("dispatched cloud run job",

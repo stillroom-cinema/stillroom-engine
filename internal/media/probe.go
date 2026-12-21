@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strconv"
-	"strings"
 )
 
 type AudioMetadata struct {
@@ -119,6 +118,12 @@ func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetada
 	}, audioMetadata, nil
 }
 
+type probeKeyFramesOutput struct {
+	Frames []struct {
+		BestEffortTimestampTime string `json:"best_effort_timestamp_time"`
+	} `json:"frames"`
+}
+
 func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
@@ -126,7 +131,7 @@ func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
 		"-skip_frame", "nokey",
 		"-show_frames",
 		"-show_entries", "frame=best_effort_timestamp_time",
-		"-of", "csv=p=0",
+		"-of", "json",
 		inputPath,
 	)
 	out, err := cmd.Output()
@@ -134,15 +139,21 @@ func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
 		return nil, err
 	}
 
-	var frames []float64
-	keys := strings.Fields(string(out))
+	var decoded probeKeyFramesOutput
+	if err := json.Unmarshal(out, &decoded); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal ffprobe keyframes: %w", err)
+	}
 
-	for _, key := range keys {
-		convertedKey, err := strconv.ParseFloat(key, 64)
+	frames := make([]float64, 0, len(decoded.Frames))
+	for _, f := range decoded.Frames {
+		if f.BestEffortTimestampTime == "" || f.BestEffortTimestampTime == "N/A" {
+			continue
+		}
+		ts, err := strconv.ParseFloat(f.BestEffortTimestampTime, 64)
 		if err != nil {
 			return nil, err
 		}
-		frames = append(frames, convertedKey)
+		frames = append(frames, ts)
 	}
 
 	if len(frames) == 0 {
