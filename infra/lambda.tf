@@ -6,11 +6,11 @@ resource "google_service_account" "lambda" {
 }
 
 
-# 2. Grant Run job permission scoped ONLY to video-worker Cloud Run job
+# 2. Grant Run job permission (with runtime overrides) scoped ONLY to worker Cloud Run jobs
 resource "google_cloud_run_v2_job_iam_member" "lambda_invoker" {
   depends_on = [google_service_account.lambda]
   member     = google_service_account.lambda.member
-  role       = "roles/run.invoker"
+  role       = "roles/run.jobsExecutorWithOverrides"
   project    = var.gcp_project
   for_each   = google_cloud_run_v2_job.worker_run_job
   location   = each.value.location
