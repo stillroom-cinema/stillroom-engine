@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -286,6 +288,47 @@ func (r *StorageRepository) DeleteObjects(ctx context.Context, prefix string) er
 		if err != nil {
 			return fmt.Errorf("failed to delete objects: %w", err)
 		}
+	}
+	return nil
+}
+
+func (r *StorageRepository) ListObjects(ctx context.Context, prefix string) ([]string, error) {
+	if prefix != "" {
+		prefix = strings.TrimRight(prefix, "/") + "/"
+	}
+
+	paginator := s3.NewListObjectsV2Paginator(r.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(r.bucketName),
+		Prefix: aws.String(prefix),
+	})
+
+	var keys []string
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list objects: %w", err)
+		}
+		for _, obj := range page.Contents {
+			key := aws.ToString(obj.Key)
+			if key == "" || strings.HasSuffix(key, "/") {
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+func (r *StorageRepository) CopyObject(ctx context.Context, srcKey, dstKey string) error {
+	copySource := (&url.URL{Path: r.bucketName + "/" + strings.TrimPrefix(srcKey, "/")}).EscapedPath()
+
+	_, err := r.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String(r.bucketName),
+		CopySource: aws.String(copySource),
+		Key:        aws.String(dstKey),
+	})
+	if err != nil {
+		return fmt.Errorf("copy object %s to %s: %w", srcKey, dstKey, err)
 	}
 	return nil
 }

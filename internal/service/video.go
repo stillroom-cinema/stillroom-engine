@@ -150,6 +150,16 @@ func (vs *VideoService) GetUploadUrl(ctx context.Context, videoId string) (strin
 	return url, nil
 }
 
+func (vs *VideoService) dispatchPrepare(ctx context.Context, jobID string) {
+	if err := vs.dispatcher.Dispatch(ctx, jobID, types.Prepare); err != nil {
+		vs.logger.Error("failed to trigger prepare", "job_id", jobID, "error", err)
+		return
+	}
+	if err := vs.jobRepo.MarkJobDispatched(ctx, jobID, types.Prepare); err != nil {
+		vs.logger.Warn("failed to mark prepare dispatched", "job_id", jobID, "error", err)
+	}
+}
+
 func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) error {
 	key := fmt.Sprintf("%s", videoId)
 	exists, size, err := vs.storage.CheckObjectExists(ctx, key)
@@ -167,7 +177,7 @@ func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) e
 	}
 
 	// Create job for the uploaded video
-	_, _, err = vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
+	job, created, err := vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
 		VideoId:          videoId,
 		SourceGeneration: videoId,
 		SourceObjectKey:  key,
@@ -178,11 +188,8 @@ func (vs *VideoService) UpdateVideoStatus(ctx context.Context, videoId string) e
 	}
 
 	// Send video id to queue
-	err = vs.dispatcher.Dispatch(ctx)
-
-	if err != nil {
-		// Just log the error and return the response
-		vs.logger.Error("failed to trigger lambda", "video Id", videoId, "error", err)
+	if created {
+		vs.dispatchPrepare(ctx, job.ID)
 	}
 
 	return nil
@@ -332,7 +339,7 @@ func (vs *VideoService) CompleteMultiPartUpload(ctx context.Context, uploadId st
 	}
 
 	// Create job for the uploaded video
-	_, _, err = vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
+	job, created, err := vs.jobRepo.CreateJob(ctx, &types.CreateJobInput{
 		VideoId:          key,
 		SourceGeneration: uploadId,
 		SourceObjectKey:  key,
@@ -342,13 +349,10 @@ func (vs *VideoService) CompleteMultiPartUpload(ctx context.Context, uploadId st
 		return err
 	}
 
-	err = vs.dispatcher.Dispatch(ctx)
-	if err != nil {
-		// Just log the failure of lambda and return response to user
-		vs.logger.Error(fmt.Sprintf("error %v", err))
+	if created {
+		vs.dispatchPrepare(ctx, job.ID)
+		vs.logger.Info("event dispatched", "video id", key)
 	}
-
-	vs.logger.Info("event dispatched", "video id", key)
 
 	err = vs.videoRepo.UpdateVideoUploadStatus(ctx, uploadId, types.UploadQueued)
 	if err != nil {

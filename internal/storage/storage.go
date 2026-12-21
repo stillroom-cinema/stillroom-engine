@@ -25,6 +25,8 @@ type StorageRepository interface {
 	CompleteMultiPartUpload(ctx context.Context, uploadId string, key string, parts []types.CompletePart) error
 	DeleteObject(ctx context.Context, key string) error
 	DeleteObjects(ctx context.Context, prefix string) error
+	ListObjects(ctx context.Context, prefix string) ([]string, error)
+	CopyObject(ctx context.Context, srcKey, dstKey string) error
 }
 
 func GetFilePaths(localDir string) ([]string, error) {

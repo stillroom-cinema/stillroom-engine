@@ -47,4 +47,20 @@ type JobRepository interface {
 	RenewLease(ctx context.Context, input *types.RenewJobInput) error
 	RecoverExpiredJobs(ctx context.Context, batchSize int, baseBackOff time.Duration) (int64, error)
 	CountEligibleJobs(ctx context.Context) (int64, time.Duration, error)
+	CompletePrepare(ctx context.Context, input *types.CompleteParentInput) error
+	CompleteTranscode(ctx context.Context, input *types.CompleteTranscodeInput) error
+	MarkJobDispatched(ctx context.Context, jobID string, stage types.JobStage) error
+}
+
+type TaskRepository interface {
+	CreateTask(ctx context.Context, input *types.CreateTaskInput) (*types.TranscodingTask, bool, error)
+	GetTask(ctx context.Context, taskId string) (*types.TranscodingTask, error)
+	ListTasksByJob(ctx context.Context, jobId string) ([]*types.TranscodingTask, error)
+	ClaimNextTask(ctx context.Context, input *types.ClaimTaskInput) (*types.TranscodingTask, error)
+	RenewTaskLease(ctx context.Context, input *types.RenewTaskInput) error
+	CompleteTask(ctx context.Context, input *types.CompleteTaskInput) error
+	FailTaskAttempt(ctx context.Context, input *types.FailTaskAttemptInput) error
+	RecoverExpiredTasks(ctx context.Context, batchSize int, baseBackOff time.Duration) (int64, error)
+	ClaimEligibleTaskGroups(ctx context.Context, limit int, dispatchCooldown time.Duration) ([]types.EligibleTaskGroup, error)
+	ClearJobDispatch(ctx context.Context, jobID string, stage types.JobStage) error
 }

@@ -14,10 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stillroom-cinema/stillroom-engine/internal/cache/redis"
 	"github.com/stillroom-cinema/stillroom-engine/internal/config"
-	"github.com/stillroom-cinema/stillroom-engine/internal/constants"
 	"github.com/stillroom-cinema/stillroom-engine/internal/db"
 	"github.com/stillroom-cinema/stillroom-engine/internal/logger"
-	"github.com/stillroom-cinema/stillroom-engine/internal/media"
 	"github.com/stillroom-cinema/stillroom-engine/internal/repository/postgres"
 	"github.com/stillroom-cinema/stillroom-engine/internal/storage"
 	"github.com/stillroom-cinema/stillroom-engine/internal/storage/gcs"
@@ -25,7 +23,7 @@ import (
 	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 )
 
-func calculateRetryDelay(attemptCount int16) time.Duration {
+func calculateRetryDelay(attemptCount int) time.Duration {
 	const (
 		baseDelay = 30 * time.Second
 		maxDelay  = 10 * time.Minute
@@ -45,24 +43,37 @@ func isRetryableError(err error) bool {
 		errors.Is(err, context.Canceled)
 }
 
-func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepository, redisCache *redis.RedisCache, logger *slog.Logger) error {
+func run(ctx context.Context,
+	jobRepo *postgres.JobRepository,
+	taskRepo *postgres.TaskRepository,
+	logger *slog.Logger,
+	jobId string,
+	taskType types.JobStage,
+	handlers stageHandlers,
+) error {
 	hostname, _ := os.Hostname()
 	workerId := fmt.Sprintf("%s-%d", hostname, os.Getpid())
 
 	executionToken := uuid.NewString()
-	job, err := jobRepo.ClaimNextJob(ctx, workerId, executionToken, 60*time.Second)
+	task, err := taskRepo.ClaimNextTask(ctx, &types.ClaimTaskInput{
+		JobID:          jobId,
+		TaskType:       taskType,
+		WorkerID:       workerId,
+		ExecutionToken: executionToken,
+		LeaseDuration:  60 * time.Second,
+	})
 
 	if err != nil {
-		return fmt.Errorf("failed to get job: %w", err)
+		return fmt.Errorf("failed to get task: %w", err)
 	}
 
-	if job == nil {
-		logger.Info("No jobs to process")
+	if task == nil {
+		logger.Info("No tasks to process")
 		return nil
 	}
 
-	jobCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	taskCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	ticker := time.NewTicker(15 * time.Second)
 
@@ -72,105 +83,67 @@ func run(ctx context.Context, mediaRepo *media.Media, jobRepo *postgres.JobRepos
 		for {
 			select {
 			case <-ticker.C:
-				if err := jobRepo.RenewLease(jobCtx, &types.RenewJobInput{
-					JobId:          job.ID,
+				if err := taskRepo.RenewTaskLease(taskCtx, &types.RenewTaskInput{
+					TaskID:         task.ID,
 					ExecutionToken: executionToken,
 					LeaseDuration:  60 * time.Second,
 				}); err != nil {
-					if errors.Is(err, types.ErrJobOwnershipLost) {
-						logger.Error("job ownership lost", "jobId", job.ID, "error", err)
-						cancel()
+					if errors.Is(err, types.ErrTaskOwnershipLost) {
+						logger.Error("task ownership lost", "taskId", task.ID, "error", err)
+						cancel(types.ErrTaskOwnershipLost)
 						return
 					}
-					logger.Warn("failed to renew job lease", "jobId", job.ID, "error", err)
+					logger.Warn("failed to renew task lease", "taskid", task.ID, "error", err)
 				}
-			case <-jobCtx.Done():
+			case <-taskCtx.Done():
 				return
 			}
 		}
 	}()
 
-	logger.Info("started processing", "job", job)
+	logger.Info("started processing", "task", task)
 
-	videoId := job.VideoId
-
-	metadata, err := mediaRepo.ProcessVideo(jobCtx, videoId, executionToken)
-	cancel()
-
-	if err != nil {
-		logger.Error("Failed to process video", "jobId", job.ID, "videoId", job.VideoId, "error", err)
-
-		isRetryable := isRetryableError(err)
-		var delay time.Duration
-		if isRetryable {
-			delay = calculateRetryDelay(job.AttemptCount)
-		}
-
-		failCtx := ctx
-		var failCancel context.CancelFunc
-		if ctx.Err() != nil {
-			failCtx, failCancel = context.WithTimeout(context.Background(), 5*time.Second)
-			defer failCancel()
-		}
-
-		if failErr := jobRepo.FailAttempt(failCtx, job.ID, isRetryable, delay, err.Error(), executionToken); failErr != nil {
-			if errors.Is(failErr, types.ErrJobNotFound) {
-				logger.Warn("Job ownership lost or already finalized before FailAttempt", "jobId", job.ID)
-			} else {
-				logger.Error("Failed to record failed attempt", "jobId", job.ID, "error", failErr)
-			}
-		}
-		return err
+	job, err := jobRepo.GetJob(taskCtx, task.JobID)
+	loadFailed := err != nil
+	if loadFailed {
+		err = fmt.Errorf("load parent job %s: %w", task.JobID, err)
+	} else {
+		err = handlers.run(taskCtx, job, task)
 	}
 
-	logger.Info("processing complete", "videoId", videoId, "duration", metadata.Duration)
+	if err == nil || errors.Is(err, types.ErrTaskOwnershipLost) || errors.Is(context.Cause(taskCtx), types.ErrTaskOwnershipLost) {
+		return nil
+	}
 
-	thumbnailUrl := fmt.Sprintf("hls/%s/%s/thumbnail.jpg", videoId, executionToken)
-	streamUrl := fmt.Sprintf("hls/%s/%s/master.m3u8", videoId, executionToken)
+	retryable := loadFailed || isRetryableError(err)
+	var delay time.Duration
+	if retryable {
+		delay = calculateRetryDelay(task.AttemptCount)
+	}
 
-	seasonID, err := jobRepo.CompleteJob(ctx, &types.CompleteJobInput{
-		JobId:           job.ID,
-		DurationSeconds: int(metadata.Duration),
-		ManifestKey:     streamUrl,
-		ThumbnailKey:    thumbnailUrl,
-		ExecutionToken:  executionToken,
+	failCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+
+	failErr := taskRepo.FailTaskAttempt(failCtx, &types.FailTaskAttemptInput{
+		TaskID:         task.ID,
+		ExecutionToken: executionToken,
+		Retryable:      retryable,
+		RetryDelay:     delay,
+		ErrorMessage:   err.Error(),
 	})
 
-	if err != nil {
-		return fmt.Errorf("failed to complete job: %w", err)
+	if errors.Is(failErr, types.ErrTaskOwnershipLost) {
+		return nil
 	}
-
-	// Delete original file once job is completed
-	if err = mediaRepo.DeleteOriginalVideo(ctx, videoId); err != nil {
-		// Just do logging for failed delete no need to block later operations
-		logger.Error("failed to delete the original video", "video id ", videoId, "error", err)
+	if failErr != nil {
+		return errors.Join(err, fmt.Errorf("record failed task attempt: %w", failErr))
 	}
-
-	logger.Info("video published successfully", "videoId", videoId)
-
-	// delete the cache also
-	err = redisCache.Delete(ctx, string(constants.VideosCacheKey))
-	if err != nil {
-		logger.Error(fmt.Sprintf("videos cache clear error %v", err))
-	}
-	err = redisCache.Delete(ctx, constants.VideoKey(videoId))
-
-	if err != nil {
-		logger.Error(fmt.Sprintf("videos cache clear error %v", err))
-	}
-
-	if seasonID != nil {
-		if err := redisCache.Delete(ctx, constants.SeasonKey(*seasonID)); err != nil {
-			logger.Error("Failed to clear season cache", "seasonId", *seasonID, "error", err)
-		}
-	}
-
-	logger.Info("cache cleared successfully")
-	return nil
+	return err
 }
 
 func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	var storageRepo storage.StorageRepository
+
 	switch cfg.StorageProvider {
 	case config.GCS:
 		gcsClient, err := gcs.NewGcsClient(context.Background())
@@ -188,8 +161,6 @@ func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	default:
 		return fmt.Errorf("unsupported storage provider: %s", cfg.StorageProvider)
 	}
-	mediaRepo := media.NewMedia(storageRepo)
-
 	// Get DB
 	dbConn, err := db.Connect(cfg.DbUrl)
 	if err != nil {
@@ -198,6 +169,7 @@ func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	defer dbConn.Close()
 
 	jobRepo := postgres.NewJobRepository(dbConn)
+	taskRepo := postgres.NewTaskRepository(dbConn)
 
 	// Cache
 	redisClient, err := redis.CreateNewRedisClient(cfg.RedisUrl)
@@ -216,7 +188,20 @@ func runWorker(cfg config.WorkerConfig, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return run(ctx, mediaRepo, jobRepo, redisCache, logger)
+	jobId := os.Getenv("JOB_ID")
+	taskType := types.JobStage(os.Getenv("JOB_STAGE"))
+
+	if taskType != types.Prepare && taskType != types.Transcode && taskType != types.Finalize {
+		return fmt.Errorf("worker has no handler for stage %q", taskType)
+	}
+
+	handlers := stageHandlers{
+		prepare:   newPrepareHandler(storageRepo, jobRepo),
+		transcode: newTranscode(storageRepo, jobRepo),
+		finalize:  newFinalizeHandler(storageRepo, jobRepo, taskRepo, redisCache, logger),
+	}
+
+	return run(ctx, jobRepo, taskRepo, logger, jobId, taskType, handlers)
 }
 
 func main() {

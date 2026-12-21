@@ -20,6 +20,17 @@ resource "google_storage_bucket" "stillroom-storage" {
       age = 3
     }
   }
+
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+
+    condition {
+      matches_prefix = ["intermediate/"]
+      age            = 1
+    }
+  }
 }
 
 resource "google_storage_bucket_iam_member" "stillroom_worker_access" {
