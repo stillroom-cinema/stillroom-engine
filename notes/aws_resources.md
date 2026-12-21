@@ -1,7 +1,7 @@
 # AWS Resources Inventory (Manual / Outside Terraform)
 
 > [!NOTE]
-> `infra/` Terraform only manages **GCP** resources (`video-worker-prod-517319`). All AWS resources below live in **`ap-south-1` (Account `637423526843`)** and are managed via AWS Console / CLI.
+> `infra/` Terraform only manages **GCP** resources (`<GCP_PROJECT_ID>`). All AWS resources below live in **`ap-south-1` (Account `<AWS_ACCOUNT_ID>`)** and are managed via AWS Console / CLI.
 
 ---
 
