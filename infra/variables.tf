@@ -81,3 +81,41 @@ variable "github_repo" {
   description = "GitHub repository in owner/repo format for WIF OIDC trust"
   default     = "stillroom-cinema/stillroom-engine"
 }
+
+variable "worker_stages" {
+  type = map(object({
+    name        = string
+    cpu         = string
+    memory      = string
+    parallelism = number
+    timeout     = string
+    task_count  = number
+  }))
+
+  default = {
+    "prepare" = {
+      name        = "PREPARE"
+      cpu         = "4"
+      memory      = "8Gi"
+      parallelism = 1
+      timeout     = "7200s"
+      task_count  = 1 # Will be overidden at launch time
+    },
+    "transcode" = {
+      name        = "TRANSCODE"
+      cpu         = "8"
+      memory      = "16Gi"
+      parallelism = 10
+      timeout     = "7200s"
+      task_count  = 1 # Will be overidden at launch time
+    },
+    "finalize" = {
+      name        = "FINALIZE"
+      cpu         = "1"
+      memory      = "1Gi"
+      parallelism = 1
+      timeout     = "900s"
+      task_count  = 1 # Will be overidden at launch time
+    }
+  }
+}

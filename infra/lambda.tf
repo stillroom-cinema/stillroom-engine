@@ -12,8 +12,9 @@ resource "google_cloud_run_v2_job_iam_member" "lambda_invoker" {
   member     = google_service_account.lambda.member
   role       = "roles/run.invoker"
   project    = var.gcp_project
-  location   = google_cloud_run_v2_job.worker_run_job.location
-  name       = google_cloud_run_v2_job.worker_run_job.name
+  for_each   = google_cloud_run_v2_job.worker_run_job
+  location   = each.value.location
+  name       = each.value.name
 }
 
 # 3. Create the AWS Workload Identity Pool

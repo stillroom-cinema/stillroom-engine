@@ -1,6 +1,6 @@
 # Stillroom distributed transcoding
 
-**Resume here.** Core FINALIZE integration, local setup (`make setup-local`), `ProbeKeyFrames` JSON parsing, multi-rendition `RESOLUTION` playlists, and `ClaimEligibleTaskGroups` dispatch reservation are implemented and built. Next up is verifying the full scheduled `PREPARE -> TRANSCODE -> FINALIZE` run locally (playback, seek, quality switching, and audio sync across chunks), then validating in production, proving failure recovery (Section 4), and running the movie benchmarks (Sections 5–7).
+**Resume here.** Core FINALIZE integration, local setup (`make setup-local`), `ProbeKeyFrames` JSON parsing, multi-rendition `RESOLUTION` playlists, and `ClaimEligibleTaskGroups` dispatch reservation are implemented, and a 1-hour multi-chunk video completed `PREPARE -> TRANSCODE -> FINALIZE` locally. Next up: confirm UI playback/cleanup on the local run, prove failure recovery (Section 4), move the stack to production (Section 8), and run the 3.5 GB movie benchmarks (Sections 5–7).
 
 **How to collaborate.** Follow [AGENTS.md](../AGENTS.md). Explain the next small change using the actual file and function names. Give focused Go snippets when the user explicitly asks for code. Let the user apply the changes, then review their diff and run a build when they ask you to check it. Keep the current work on integration. The user deferred new tests and the audio bitrate cleanup.
 
@@ -16,7 +16,7 @@
 - [x] **Scheduled dispatch.** `cmd/recoverer/main.go` recovers expired task leases and calls `ClaimEligibleTaskGroups` on every tick, atomically stamping `last_dispatched_at` only when no task is `PROCESSING` in the current stage and the 90s dispatch cooldown has elapsed (clearing it via `ClearJobDispatch` on launch error). `MAX_DISPATCHES` limits Cloud Run executions per tick, and `group.TaskCount` sets `TaskCount` overrides. `infra/cloudrun.tf` sets `parallelism = 10` for prod; `scripts/setup-local.sh` sets `parallelism = 2` locally for the 7.8 GiB Docker VM.
 - [x] **Local playlist logic.** TRANSCODE and `internal/worker/finalize/finalize.go` use `filesystem.ReadVideoPlaylist`. `finalize.Run` emits `chunks/chunk_000/...` URIs, writes `RESOLUTION=%dx%d` in `master.m3u8`, and validates referenced segments against bucket listings in `readChunkPlaylist`. Both stages resolve renditions through `media.ResolveProfiles`, and `GetProfilesForVideo` returns all matching profiles up to source height (`720p` + `1080p` for `>=1080p`).
 - [x] **FINALIZE integration.** `cmd/worker/finalize.go` loads the committed manifest, resolves winning chunk `OutputKey` prefixes via `taskRepo.ListTasksByJob`, downloads partial video and audio playlists, runs `finalize.Run`, server-side copies chunk `.ts` files, audio objects, and `thumbnail.jpg` via `storage.StorageRepository` (`ListObjects` / `CopyObject` in `s3` and `gcs`), uploads stitched renditions before `master.m3u8`, commits atomically via `jobRepo.CompleteJob`, and runs best-effort post-commit cache invalidation, `intermediate/<job-id>/{prepare,transcode,finalize}/` cleanup, and `job.SourceObjectKey` deletion.
-- [ ] **Runtime verification.** `go build ./...`, `go vet ./...`, and `make setup-local` pass (with `docker-compose.yml` running `floci-gcp` in `hybrid` mode and `scripts/setup-local.sh` setting up Postgres, Floci S3 + CORS, worker image, Cloud Run jobs, Lambdas, and EventBridge schedule). A full multi-chunk local E2E playback run after the dispatch-reservation and `hybrid` fixes, plus production Cloud Run/GCS verification, are still pending.
+- [ ] **Runtime verification.** `go build ./...`, `go vet ./...`, and `make setup-local` pass, and a 1-hour multi-chunk video completed `PREPARE -> TRANSCODE -> FINALIZE` locally. Still pending: confirming UI playback/seek/quality-switching/audio sync and bucket cleanup on that run, plus production Cloud Run/GCS verification (Section 8).
 
 ## 2. Write FINALIZE in small steps
 
@@ -145,3 +145,35 @@ ffprobe -v error -select_streams v:0 -skip_frame nokey -show_frames \
 - Execution elapsed time and speedup —
 - Total CPU, memory, storage operations and estimated spend —
 - Slowest remaining step and next experiment —
+
+## 8. Move to production
+
+Follow this order so schema, workers, dispatchers, and API never talk across incompatible versions:
+
+1. **Drain & pause before cutover**
+   - [ ] Confirm no active `PROCESSING` jobs remain in prod Postgres before applying migration 10 (migration 10 drops job-level lease/attempt/token columns from `transcoding_jobs`).
+   - [ ] Pause `video-worker-recoverer-schedule` in AWS EventBridge (`ap-south-1`) during deployment so the old recoverer cannot run against the new schema.
+
+2. **Apply production database migrations (10 → 12)**
+   - [ ] Back up / snapshot prod Postgres (Neon) and run migrations up through `000012_add_dispatch_tracking` (`go run ./cmd/migrate up` against prod `DB_URL`).
+
+3. **Review Terraform & GCS settings (`infra/`)**
+   - [ ] Confirm `infra/cloudrun.tf` settings for prod (`parallelism = 10` or `0` for uncapped trials, `timeout = "7200s"`, `cpu = "8"`, `memory = "16Gi"` or `4`/`8Gi` per trial). Verify `terraform -chdir=infra fmt -check` passes (it currently does).
+   - [ ] Scope the 3-day `Delete` lifecycle rule in `infra/gcs.tf` to `matches_prefix = ["intermediate/"]` so published `hls/` streams are not auto-deleted after 3 days.
+   - [ ] Decide on source-object retention in `cmd/worker/finalize.go`: currently `job.SourceObjectKey` is deleted after `CompleteJob` commits (add an opt-out flag before running Section 5–6 benchmark repeats).
+
+4. **Ship worker image & Cloud Run Job (`main` CI/CD)**
+   - [ ] Merge `feature/add-chunk-to-video-and-transcode` to `main`. `.github/workflows/build-worker.yml` builds/pushes `Dockerfile.worker` to Artifact Registry (`us-central1`) and runs `.github/workflows/terraform.yml` to update `video-worker`.
+   - [ ] Verify the Terraform run updated `video-worker` in `us-central1` with the new image digest, `STORAGE_PROVIDER=gcs`, `AWS_BUCKET=stillroom-files`, and updated `parallelism`.
+
+5. **Rebuild & deploy both AWS Lambdas (`ap-south-1`, `arm64`)**
+   - [ ] Generate `build/gcp-wif-config.json` from `terraform -chdir=infra output -raw lambda_wif_cred_config_command` (as in `notes/lambda.md`).
+   - [ ] Build `arm64` zip bundles (`-tags lambda.norpc`) for **both** `./cmd/dispatcher` and `./cmd/recoverer` (including `build/gcp-wif-config.json`), and deploy both via `aws lambda update-function-code --region ap-south-1` for `video-worker-dispatcher` and `video-worker-recoverer`.
+   - [ ] Verify `video-worker-recoverer` still has `reserved-concurrent-executions = 1`, `GOOGLE_APPLICATION_CREDENTIALS=/var/task/gcp-wif-config.json`, `GCP_REGION=us-central1`, `GCP_JOB_NAME=video-worker`, and `MAX_DISPATCHES=2`.
+
+6. **Deploy API & re-enable scheduler**
+   - [ ] Deploy the updated `cmd/api` binary/container (`VideoService.dispatchPrepare` sends `job_id` + `job_stage` and calls `MarkJobDispatched`).
+   - [ ] Re-enable `video-worker-recoverer-schedule` in EventBridge (`ap-south-1`).
+
+7. **Production smoke test**
+   - [ ] Upload a short multi-chunk 1080p clip through the prod API and watch `/aws/lambda/video-worker-dispatcher`, `/aws/lambda/video-worker-recoverer`, Cloud Run `video-worker` executions (`us-central1`), Postgres `transcoding_jobs` / `transcoding_tasks`, GCS (`stillroom-files`), and Cloudflare CDN playback (`720p` + `1080p` switching, seek, audio sync).

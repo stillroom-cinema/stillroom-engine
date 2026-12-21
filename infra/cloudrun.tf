@@ -39,19 +39,26 @@ resource "google_cloud_run_v2_job" "worker_run_job" {
     google_secret_manager_secret_iam_member.worker_secret_access,
   ]
   deletion_protection = false
-  name                = "video-worker"
+  for_each            = var.worker_stages
+  name                = "video-worker-${each.key}"
   project             = var.gcp_project
   location            = var.gcp_region
 
   template {
-    parallelism = 1
-    task_count  = 1
+    parallelism = each.value.parallelism
+    task_count  = each.value.task_count
+
     template {
       service_account = google_service_account.video-worker-runtime.email
       max_retries     = 0
-      timeout         = "7200s"
+      timeout         = each.value.timeout
       containers {
         image = var.worker_image
+
+        env {
+          name  = "JOB_STAGE"
+          value = each.value.name
+        }
 
         dynamic "env" {
           for_each = var.worker_env_vars
@@ -76,8 +83,8 @@ resource "google_cloud_run_v2_job" "worker_run_job" {
 
         resources {
           limits = {
-            cpu    = "8"
-            memory = "16Gi"
+            cpu    = each.value.cpu
+            memory = each.value.memory
           }
         }
       }

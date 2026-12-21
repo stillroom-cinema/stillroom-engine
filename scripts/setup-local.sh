@@ -493,10 +493,9 @@ main() {
 
   local gcp_job_name="${GCP_JOB_NAME:-video-worker}"
 
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "$gcp_job_name"         ""          "4000m" "4Gi" 2 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-prepare"   "PREPARE"   "4000m" "4Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-transcode" "TRANSCODE" "4000m" "4Gi" 2 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
-  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "video-worker-finalize"  "FINALIZE"  "1000m" "1Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "${gcp_job_name}-prepare"   "PREPARE"   "4000m" "4Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "${gcp_job_name}-transcode" "TRANSCODE" "4000m" "4Gi" 2 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
+  upsert_cloud_run_job "$gcp_endpoint" "$gcp_project" "$gcp_region" "${gcp_job_name}-finalize"  "FINALIZE"  "1000m" "1Gi" 1 "$storage_provider" "$bucket" "$aws_region" "$s3_key" "$s3_secret" "$cdn_url"
 
   log "Building Lambda bundles..."
   build_lambda_zip "./cmd/dispatcher" "$REPO_ROOT/build/dispatcher.zip"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -8,7 +9,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/stillroom-cinema/stillroom-engine/internal/config"
+	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -16,10 +17,16 @@ func main() {
 		log.Fatal("usage: migrate <up | down>")
 	}
 
-	cfg := config.MustLoad()
+	_ = godotenv.Load()
+
+	dbUrl := os.Getenv("DB_URL")
+	if dbUrl == "" {
+		log.Fatal("DB_URL is required")
+	}
+
 	m, err := migrate.New(
 		"file://migrations",
-		cfg.DbUrl,
+		dbUrl,
 	)
 	if err != nil {
 		log.Fatalf("migration.new : %v", err)
@@ -27,10 +34,14 @@ func main() {
 	switch os.Args[1] {
 	case "up":
 		{
-			if err := m.Up(); err != nil {
+			err := m.Up()
+			if errors.Is(err, migrate.ErrNoChange) {
+				fmt.Println("no new migrations")
+			} else if err != nil {
 				log.Fatal(err)
+			} else {
+				fmt.Println("up called")
 			}
-			fmt.Println("up called")
 		}
 	case "down":
 		{
