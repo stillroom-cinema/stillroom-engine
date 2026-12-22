@@ -4,14 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strconv"
+	"time"
 )
 
 type AudioMetadata struct {
-	Index    int
-	Language string
-	Title    string
+	Index         int
+	Language      string
+	Title         string
+	CodecName     string
+	Profile       string
+	SampleRate    string
+	Channels      int
+	ChannelLayout string
 }
 
 type VideoMetadata struct {
@@ -36,8 +43,13 @@ type ffprobeOutput struct {
 
 type ffprobeAudioOutput struct {
 	Streams []struct {
-		Index int `json:"index"`
-		Tags  struct {
+		Index         int    `json:"index"`
+		CodecName     string `json:"codec_name"`
+		Profile       string `json:"profile"`
+		SampleRate    string `json:"sample_rate"`
+		Channels      int    `json:"channels"`
+		ChannelLayout string `json:"channel_layout"`
+		Tags          struct {
 			Language string `json:"language"`
 			Title    string `json:"title"`
 		} `json:"tags"`
@@ -83,7 +95,7 @@ func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetada
 	cmd = exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
 		"-select_streams", "a",
-		"-show_entries", "stream=index:stream_tags=language,title",
+		"-show_entries", "stream=index,codec_name,profile,sample_rate,channels,channel_layout:stream_tags=language,title",
 		"-of", "json",
 		inputPath,
 	)
@@ -101,11 +113,17 @@ func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetada
 	}
 
 	var audioMetadata []AudioMetadata
-	for _, audioOutput := range audioOutput.Streams {
+
+	for _, stream := range audioOutput.Streams {
 		audioMetadata = append(audioMetadata, AudioMetadata{
-			Index:    audioOutput.Index,
-			Title:    audioOutput.Tags.Title,
-			Language: audioOutput.Tags.Language,
+			Index:         stream.Index,
+			Title:         stream.Tags.Title,
+			Language:      stream.Tags.Language,
+			CodecName:     stream.CodecName,
+			Profile:       stream.Profile,
+			SampleRate:    stream.SampleRate,
+			Channels:      stream.Channels,
+			ChannelLayout: stream.ChannelLayout,
 		})
 	}
 
@@ -125,6 +143,9 @@ type probeKeyFramesOutput struct {
 }
 
 func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
+	start := time.Now()
+	slog.Info("Starting ProbeKeyFrames", "input", inputPath)
+
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
 		"-select_streams", "v:0",
@@ -160,6 +181,7 @@ func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
 		return nil, fmt.Errorf("frames not available")
 	}
 
+	slog.Info("Completed ProbeKeyFrames", "input", inputPath, "keyframes", len(frames), "duration", time.Since(start))
 	return frames, nil
 }
 

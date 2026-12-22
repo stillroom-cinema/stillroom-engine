@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func ExtractThumbnail(ctx context.Context, inputPath string, outputPath string, duration float64) error {
@@ -244,6 +245,9 @@ func TranscodeHLS(ctx context.Context, inputPath string, outputDir string, video
 }
 
 func SplitVideoChunks(ctx context.Context, inputPath string, outputDir string, splitTimes []float64) ([]string, error) {
+	start := time.Now()
+	slog.Info("Starting SplitVideoChunks", "input", inputPath, "split_times", len(splitTimes))
+
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create chunk output directory: %w", err)
 	}
@@ -289,19 +293,38 @@ func SplitVideoChunks(ctx context.Context, inputPath string, outputDir string, s
 	}
 
 	for _, chunkPath := range chunks {
-		verifyCmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", chunkPath, "-f", "null", "-")
+		verifyCmd := exec.CommandContext(
+			ctx, "ffmpeg",
+			"-v", "error",
+			"-xerror",
+			"-i", chunkPath,
+			"-map", "0:v:0",
+			"-frames:v", "10",
+			"-f", "null", "-",
+		)
 		if out, err := verifyCmd.CombinedOutput(); err != nil || len(out) > 0 {
 			return nil, fmt.Errorf("chunk decode verification failed for %s: %w (output: %s)", chunkPath, err, string(out))
 		}
 	}
 
+	slog.Info("Completed SplitVideoChunks", "input", inputPath, "chunks", len(chunks), "duration", time.Since(start))
 	return chunks, nil
+}
+func canCopyAudio(track AudioMetadata) bool {
+	return track.CodecName == "aac" &&
+		track.Profile == "LC" &&
+		track.Channels == 2 &&
+		track.ChannelLayout == "stereo" &&
+		(track.SampleRate == "44100" || track.SampleRate == "48000")
 }
 
 func TranscodeAudioHLS(ctx context.Context, inputPath, outputDir string, audioMetadata []AudioMetadata) error {
 	if len(audioMetadata) == 0 {
 		return nil
 	}
+
+	start := time.Now()
+	slog.Info("Starting TranscodeAudioHLS", "input", inputPath, "tracks", len(audioMetadata))
 
 	err := os.MkdirAll(outputDir, 0755)
 	if err != nil {
@@ -313,19 +336,41 @@ func TranscodeAudioHLS(ctx context.Context, inputPath, outputDir string, audioMe
 		"-loglevel", "error",
 		"-i", inputPath,
 		"-vn",
-	}
-
-	for _, track := range audioMetadata {
-		args = append(args, "-map", fmt.Sprintf("0:%d", track.Index))
-	}
-
-	args = append(args,
-		"-c:a", "aac",
-		"-b:a", "192k",
 		"-copyts",
-		"-ac", "2",
-		"-ar", "48000",
-	)
+	}
+
+	for i, track := range audioMetadata {
+		// Map using the original input stream index.
+		args = append(args,
+			"-map", fmt.Sprintf("0:%d", track.Index),
+		)
+
+		// Configure codec using the output audio stream index.
+		if canCopyAudio(track) {
+			args = append(args,
+				fmt.Sprintf("-c:a:%d", i), "copy",
+			)
+
+			slog.Info("Copying audio track",
+				"index", track.Index,
+				"codec", track.CodecName,
+				"language", track.Language,
+			)
+		} else {
+			args = append(args,
+				fmt.Sprintf("-c:a:%d", i), "aac",
+				fmt.Sprintf("-b:a:%d", i), "192k",
+				fmt.Sprintf("-ac:a:%d", i), "2",
+				fmt.Sprintf("-ar:a:%d", i), "48000",
+			)
+
+			slog.Info("Transcoding audio track",
+				"index", track.Index,
+				"codec", track.CodecName,
+				"language", track.Language,
+			)
+		}
+	}
 
 	streamMaps := buildAudioMapper(audioMetadata, true)
 
@@ -348,6 +393,7 @@ func TranscodeAudioHLS(ctx context.Context, inputPath, outputDir string, audioMe
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg audio transcode failed: %w (output: %s)", err, string(out))
 	}
+	slog.Info("Completed TranscodeAudioHLS", "input", inputPath, "tracks", len(audioMetadata), "duration", time.Since(start))
 	return nil
 }
 
