@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,15 +18,59 @@ import (
 )
 
 type Input struct {
-	Manifest   *worker.Manifest
-	HLSDir     string
-	ChunkFiles []map[string]bool
+	Manifest      *worker.Manifest
+	HLSDir        string
+	ChunkFiles    []map[string]bool
+	ChunkPrefixes []string
+	AudioFiles    map[string]bool
+	PublishPrefix string
+	JobHLSRoot    string
 }
 
 type Result struct {
 	HLSDir         string
 	MasterPlaylist string
 	Playlists      []string
+}
+
+func validateObjectPrefix(prefix string) (string, error) {
+	cleaned := path.Clean(strings.TrimSpace(prefix))
+	if cleaned == "" || cleaned == "." || cleaned == "/" || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "..") {
+		return "", fmt.Errorf("invalid object prefix %q", prefix)
+	}
+	return cleaned, nil
+}
+
+func relativeHLSURI(jobRoot, publishPrefix, targetKey string) (string, error) {
+	cleanRoot, err := validateObjectPrefix(jobRoot)
+	if err != nil {
+		return "", fmt.Errorf("job root: %w", err)
+	}
+
+	cleanPublish, err := validateObjectPrefix(publishPrefix)
+	if err != nil {
+		return "", fmt.Errorf("publish prefix: %w", err)
+	}
+
+	cleanTarget, err := validateObjectPrefix(targetKey)
+	if err != nil {
+		return "", fmt.Errorf("target key: %w", err)
+	}
+
+	rootWithSlash := cleanRoot + "/"
+	if !strings.HasPrefix(cleanPublish, rootWithSlash) {
+		return "", fmt.Errorf("publish prefix %q is outside job root %q", cleanPublish, cleanRoot)
+	}
+
+	if !strings.HasPrefix(cleanTarget, rootWithSlash) {
+		return "", fmt.Errorf("target key %q is outside job root %q", cleanTarget, cleanRoot)
+	}
+
+	rel, err := filepath.Rel(filepath.FromSlash(cleanPublish), filepath.FromSlash(cleanTarget))
+	if err != nil {
+		return "", fmt.Errorf("compute relative URI from %q to %q: %w", cleanPublish, cleanTarget, err)
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func validateInput(ctx context.Context, input *Input) error {
@@ -56,6 +101,18 @@ func validateInput(ctx context.Context, input *Input) error {
 		return errors.New("empty chunks")
 	}
 
+	if len(input.ChunkPrefixes) != len(input.Manifest.Chunks) {
+		return fmt.Errorf("expected %d chunk prefixes, got %d", len(input.Manifest.Chunks), len(input.ChunkPrefixes))
+	}
+
+	if _, err := validateObjectPrefix(input.JobHLSRoot); err != nil {
+		return fmt.Errorf("invalid job HLS root: %w", err)
+	}
+
+	if _, err := validateObjectPrefix(input.PublishPrefix); err != nil {
+		return fmt.Errorf("invalid publish prefix: %w", err)
+	}
+
 	for i, chunk := range input.Manifest.Chunks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -63,11 +120,14 @@ func validateInput(ctx context.Context, input *Input) error {
 		if chunk.ChunkIndex != i {
 			return fmt.Errorf("expected chunk index %d, got %d", i, chunk.ChunkIndex)
 		}
+		if _, err := validateObjectPrefix(input.ChunkPrefixes[i]); err != nil {
+			return fmt.Errorf("invalid chunk %d prefix: %w", i, err)
+		}
 	}
 	return nil
 }
 
-func verifyAudioTracks(ctx context.Context, hlsDir string, tracks []worker.AudioOutput) error {
+func verifyAudioTracks(ctx context.Context, hlsDir string, tracks []worker.AudioOutput, audioFiles map[string]bool) error {
 	if len(tracks) == 0 {
 		return nil
 	}
@@ -84,19 +144,19 @@ func verifyAudioTracks(ctx context.Context, hlsDir string, tracks []worker.Audio
 		if !ok || !filesystem.LocalFilename(name, ".m3u8") {
 			return fmt.Errorf("invalid audio playlist path %q", track.PlaylistPath)
 		}
-		if err := verifyAudioPlaylist(ctx, dir, name); err != nil {
+		if err := verifyAudioPlaylist(ctx, dir, name, audioFiles); err != nil {
 			return fmt.Errorf("audio playlist %q: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func verifyAudioPlaylist(ctx context.Context, dir, name string) error {
-	path := filepath.Join(dir, name)
-	if err := filesystem.CheckFile(path); err != nil {
+func verifyAudioPlaylist(ctx context.Context, dir, name string, audioFiles map[string]bool) error {
+	playlistPath := filepath.Join(dir, name)
+	if err := filesystem.CheckFile(playlistPath); err != nil {
 		return err
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(playlistPath)
 	if err != nil {
 		return err
 	}
@@ -115,6 +175,9 @@ func verifyAudioPlaylist(ctx context.Context, dir, name string) error {
 		if !filesystem.LocalFilename(line, ".ts") {
 			return fmt.Errorf("invalid audio segment path %q", line)
 		}
+		if audioFiles != nil && !audioFiles[line] {
+			return fmt.Errorf("missing audio segment %q in audio listing", line)
+		}
 		hasSegment = true
 	}
 	if err := scanner.Err(); err != nil {
@@ -128,16 +191,16 @@ func verifyAudioPlaylist(ctx context.Context, dir, name string) error {
 
 type segmentEntry struct {
 	Duration float64 // Ex: 5.0000 -> Duration of each segment
-	URI      string  // Ex: chunk_000/segment-720p-000.ts -> Path to segment
+	URI      string  // Relative URI from publish/{finalizeToken}/ to transcode/{chunkToken}/chunk_000/segment-720p-000.ts
 }
 
-func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex int, chunkFiles map[string]bool) ([]segmentEntry, error) {
+func readChunkPlaylist(ctx context.Context, input *Input, rendition string, chunkIndex int, chunkFiles map[string]bool) ([]segmentEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	chunkDir := fmt.Sprintf("chunk_%03d", chunkIndex)
-	dir := filepath.Join(hlsDir, chunkDir)
+	dir := filepath.Join(input.HLSDir, chunkDir)
 	if err := filesystem.CheckDirectory(dir); err != nil {
 		return nil, err
 	}
@@ -152,9 +215,15 @@ func readChunkPlaylist(ctx context.Context, hlsDir, rendition string, chunkIndex
 			return nil, fmt.Errorf("missing segment %q in chunk listing", segment.Filename)
 		}
 
+		segmentKey := path.Join(input.ChunkPrefixes[chunkIndex], segment.Filename)
+		uri, err := relativeHLSURI(input.JobHLSRoot, input.PublishPrefix, segmentKey)
+		if err != nil {
+			return nil, fmt.Errorf("segment %q URI: %w", segment.Filename, err)
+		}
+
 		entries = append(entries, segmentEntry{
 			Duration: segment.Duration,
-			URI:      filepath.ToSlash(filepath.Join("chunks", chunkDir, segment.Filename)),
+			URI:      uri,
 		})
 	}
 	return entries, nil
@@ -171,7 +240,7 @@ func stitchRendition(ctx context.Context, input *Input, dest, name string) (stri
 			chunkFiles = input.ChunkFiles[i]
 		}
 
-		part, err := readChunkPlaylist(ctx, input.HLSDir, name, i, chunkFiles)
+		part, err := readChunkPlaylist(ctx, input, name, i, chunkFiles)
 		if err != nil {
 			return "", fmt.Errorf("chunk %d %s: %w", i, name, err)
 		}
@@ -226,7 +295,7 @@ func writeRenditionPlaylist(ctx context.Context, hlsDir, rendition string, segme
 	return ctx.Err()
 }
 
-func writeMasterPlaylist(ctx context.Context, dir string, profiles []media.HLSProfile, tracks []worker.AudioOutput) error {
+func writeMasterPlaylist(ctx context.Context, dir string, profiles []media.HLSProfile, tracks []worker.AudioOutput, jobHLSRoot, publishPrefix string) error {
 	var master strings.Builder
 	master.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n")
 	defaultIndex := 0
@@ -243,15 +312,19 @@ func writeMasterPlaylist(ctx context.Context, dir string, profiles []media.HLSPr
 			return err
 		}
 		if strings.TrimSpace(track.Name) == "" || seen[track.Name] ||
-			strings.ContainsAny(track.Name+track.Language+track.PlaylistPath, "\"\r\n") {
+			strings.ContainsAny(track.Name+track.Language+track.ObjectKey, "\"\r\n") {
 			return fmt.Errorf("invalid or duplicate audio track %q", track.Name)
+		}
+		audioURI, err := relativeHLSURI(jobHLSRoot, publishPrefix, track.ObjectKey)
+		if err != nil {
+			return fmt.Errorf("audio track %q URI: %w", track.Name, err)
 		}
 		seen[track.Name] = true
 		def := "NO"
 		if i == defaultIndex {
 			def = "YES"
 		}
-		fmt.Fprintf(&master, `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="%s",DEFAULT=%s,AUTOSELECT=YES,URI="%s"`, track.Name, def, filepath.ToSlash(track.PlaylistPath))
+		fmt.Fprintf(&master, `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="%s",DEFAULT=%s,AUTOSELECT=YES,URI="%s"`, track.Name, def, audioURI)
 		if track.Language != "" {
 			fmt.Fprintf(&master, `,LANGUAGE="%s"`, track.Language)
 		}
@@ -288,12 +361,11 @@ func Run(ctx context.Context, input *Input) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyAudioTracks(ctx, input.HLSDir, input.Manifest.AudioTracks); err != nil {
+	if err := verifyAudioTracks(ctx, input.HLSDir, input.Manifest.AudioTracks, input.AudioFiles); err != nil {
 		return nil, err
 	}
 
-	// Upload these playlists at the existing HLS root beside chunk_*/ and audio/.
-	// The staging directory itself is not part of the public URL.
+	// Upload these playlists at the publish prefix; sibling chunk/audio prefixes are referenced relatively.
 	root, err := filepath.Abs(input.HLSDir)
 	if err != nil {
 		return nil, err
@@ -317,7 +389,7 @@ func Run(ctx context.Context, input *Input) (*Result, error) {
 		}
 		result.Playlists = append(result.Playlists, playlist)
 	}
-	if err := writeMasterPlaylist(ctx, dest, profiles, input.Manifest.AudioTracks); err != nil {
+	if err := writeMasterPlaylist(ctx, dest, profiles, input.Manifest.AudioTracks, input.JobHLSRoot, input.PublishPrefix); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

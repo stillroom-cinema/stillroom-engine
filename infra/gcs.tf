@@ -4,6 +4,10 @@ resource "google_storage_bucket" "stillroom-storage" {
   name                        = var.gcs_bucket
   uniform_bucket_level_access = true
 
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
   cors {
     origin          = tolist(var.gcs_bucket_origins)
     method          = ["GET", "HEAD", "PUT", "POST", "OPTIONS"]
@@ -17,7 +21,7 @@ resource "google_storage_bucket" "stillroom-storage" {
     }
 
     condition {
-      age = 3
+      age = 7
     }
   }
 
