@@ -94,7 +94,8 @@ func main() {
 
 	// Authentication
 	userRepo := postgres.NewUserRepository(db)
-	authService := service.NewAuthService(userRepo, cfg.JwtSecret)
+	sessionRepo := postgres.NewSessionRepository(db)
+	authService := service.NewAuthService(userRepo, sessionRepo, cfg.JwtSecret)
 	authHandler := handlers.NewAuthHandler(authService)
 	authHandler.RegisterRoutes(mux, authMiddleware)
 

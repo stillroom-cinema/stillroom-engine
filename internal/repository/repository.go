@@ -11,6 +11,14 @@ type UserRepository interface {
 	CreateUser(ctx context.Context, user *types.User) error
 	GetUserByEmailOrUsername(ctx context.Context, identifier string) (*types.User, error)
 	GetUserById(ctx context.Context, id string) (*types.UserReponse, error)
+	DeleteUserById(ctx context.Context, id string) error
+}
+
+type SessionRepository interface {
+	CreateSession(ctx context.Context, userId string, tokenHash string, expiresAt time.Time, ipAddress string, userAgent string) (*types.Session, error)
+	RotateSession(ctx context.Context, oldTokenHash, newToken string, newExpiresAt time.Time) (*types.Session, error)
+	DeleteSessionByToken(ctx context.Context, tokenHash string) error
+	DeleteSessionsByUserID(ctx context.Context, userId string) error
 }
 
 type VideoRepository interface {

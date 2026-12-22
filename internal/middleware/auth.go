@@ -15,8 +15,7 @@ import (
 type contextKey string
 
 const (
-	userIDKey   contextKey = "userID"
-	usernameKey contextKey = "username"
+	userIDKey contextKey = "userID"
 )
 
 type AuthMiddleware struct {
@@ -69,8 +68,7 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		}
 
 		userID, okID := claims["id"].(string)
-		username, okUser := claims["username"].(string)
-		if !okID || !okUser {
+		if !okID {
 			response.WriteJson(w, http.StatusUnauthorized, response.GeneralError(errors.New("token missing user identity")))
 			return
 		}
@@ -78,7 +76,6 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 		// Inject user identity into request context
 		ctx := r.Context()
 		ctx = context.WithValue(ctx, userIDKey, userID)
-		ctx = context.WithValue(ctx, usernameKey, username)
 
 		// Call the next handler with the enriched context
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -94,10 +91,4 @@ func (m *AuthMiddleware) RequireAuthFunc(next http.HandlerFunc) http.HandlerFunc
 func GetUserID(ctx context.Context) (string, bool) {
 	id, ok := ctx.Value(userIDKey).(string)
 	return id, ok
-}
-
-// GetUsername retrieves the authenticated username from context
-func GetUsername(ctx context.Context) (string, bool) {
-	username, ok := ctx.Value(usernameKey).(string)
-	return username, ok
 }

@@ -9,6 +9,11 @@ var (
 )
 
 var (
+	ErrFailedToGetRefreshToken = errors.New("failed to generate refresh token")
+	ErrInvalidRefreshToken     = errors.New("invalid refresh token")
+)
+
+var (
 	ErrDuplicateSlug = errors.New("slug already exists")
 	ErrDuplicateName = errors.New("name already exists")
 )
