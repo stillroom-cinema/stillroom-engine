@@ -22,11 +22,14 @@ import (
 	"github.com/stillroom-cinema/stillroom-engine/internal/worker/finalize"
 )
 
-func resolveChunkOutputPrefixes(ctx context.Context, taskRepo *postgres.TaskRepository, jobId string, chunkCount int) ([]string, error) {
-	tasks, err := taskRepo.ListTasksByJob(ctx, jobId)
+func resolveChunkOutputPrefixes(ctx context.Context, taskRepo *postgres.TaskRepository, job *types.TranscodingJob, chunkCount int) ([]string, error) {
+	if job.TotalChunks != nil && *job.TotalChunks != chunkCount {
+		return nil, fmt.Errorf("job %s total_chunks %d does not match manifest chunk count %d", job.ID, *job.TotalChunks, chunkCount)
+	}
 
+	tasks, err := taskRepo.ListTasksByJob(ctx, job.ID)
 	if err != nil {
-		return nil, fmt.Errorf("list tasks for job %s: %w", jobId, err)
+		return nil, fmt.Errorf("list tasks for job %s: %w", job.ID, err)
 	}
 	var prefixes = make([]string, chunkCount)
 
@@ -51,9 +54,14 @@ func resolveChunkOutputPrefixes(ctx context.Context, taskRepo *postgres.TaskRepo
 			return nil, fmt.Errorf("transcode task %s is missing output key", task.ID)
 		}
 
-		outputKey := strings.TrimRight(strings.TrimSpace(*task.OutputKey), "/")
-		if outputKey == "" {
-			return nil, fmt.Errorf("invalid output key %s", *task.OutputKey)
+		outputKey := path.Clean(strings.TrimRight(strings.TrimSpace(*task.OutputKey), "/"))
+		transcodeBase := path.Join("hls", job.VideoId, job.ID, "transcode") + "/"
+		expectedChunkDir := fmt.Sprintf("chunk_%03d", idx)
+		rest, ok := strings.CutPrefix(outputKey, transcodeBase)
+		parts := strings.Split(rest, "/")
+
+		if !ok || len(parts) != 2 || parts[0] == "" || parts[0] == "." || parts[0] == ".." || parts[1] != expectedChunkDir {
+			return nil, fmt.Errorf("transcode task %s output key %q does not match expected layout %s<token>/%s", task.ID, *task.OutputKey, transcodeBase, expectedChunkDir)
 		}
 
 		if prefixes[idx] != "" {
@@ -71,7 +79,42 @@ func resolveChunkOutputPrefixes(ctx context.Context, taskRepo *postgres.TaskRepo
 	return prefixes, nil
 }
 
-func downloadFinalizeOutputs(ctx context.Context, storageRepo storage.StorageRepository, hlsDir, manifestKey string, manifest *worker.Manifest, chunksPrefixes []string) error {
+func resolveAudioPrefix(videoID, jobID string, manifest *worker.Manifest) (string, error) {
+	if len(manifest.AudioTracks) == 0 {
+		return "", nil
+	}
+
+	prepareBase := path.Join("hls", videoID, jobID, "prepare") + "/"
+	var audioPrefix string
+
+	for _, track := range manifest.AudioTracks {
+		name, ok := strings.CutPrefix(filepath.ToSlash(track.PlaylistPath), "audio/")
+		if !ok || !filesystem.LocalFilename(name, ".m3u8") {
+			return "", fmt.Errorf("invalid audio playlist path %q", track.PlaylistPath)
+		}
+
+		cleanKey := path.Clean(strings.TrimSpace(track.ObjectKey))
+		rest, ok := strings.CutPrefix(cleanKey, prepareBase)
+		if !ok {
+			return "", fmt.Errorf("audio object key %q is outside expected prefix %q", track.ObjectKey, prepareBase)
+		}
+
+		parts := strings.Split(rest, "/")
+		if len(parts) != 3 || parts[0] == "" || parts[0] == "." || parts[0] == ".." || parts[1] != "audio" || parts[2] != name {
+			return "", fmt.Errorf("audio object key %q does not match expected layout for %q", track.ObjectKey, name)
+		}
+
+		trackPrefix := path.Dir(cleanKey)
+		if audioPrefix == "" {
+			audioPrefix = trackPrefix
+		} else if trackPrefix != audioPrefix {
+			return "", fmt.Errorf("audio tracks reference different prefixes %q and %q", audioPrefix, trackPrefix)
+		}
+	}
+	return audioPrefix, nil
+}
+
+func downloadFinalizeOutputs(ctx context.Context, storageRepo storage.StorageRepository, hlsDir string, manifest *worker.Manifest, chunksPrefixes []string, audioPrefix string) error {
 	profiles, err := media.ResolveProfiles(manifest.ExpectedRenditions)
 	if err != nil {
 		return err
@@ -91,14 +134,16 @@ func downloadFinalizeOutputs(ctx context.Context, storageRepo storage.StorageRep
 		}
 	}
 
-	preparePrefix := path.Dir(manifestKey)
 	for _, track := range manifest.AudioTracks {
 		name, ok := strings.CutPrefix(filepath.ToSlash(track.PlaylistPath), "audio/")
 		if !ok || !filesystem.LocalFilename(name, ".m3u8") {
 			return fmt.Errorf("invalid audio playlist path %q", track.PlaylistPath)
 		}
 
-		remoteKey := path.Join(preparePrefix, "hls", "audio", name)
+		remoteKey := path.Clean(strings.TrimSpace(track.ObjectKey))
+		if !strings.HasPrefix(remoteKey, audioPrefix+"/") {
+			return fmt.Errorf("audio object key %q is outside audio prefix %q", track.ObjectKey, audioPrefix)
+		}
 		localPath := filepath.Join(hlsDir, "audio", name)
 
 		if err := storageRepo.DownloadObject(ctx, remoteKey, localPath); err != nil {
@@ -108,66 +153,49 @@ func downloadFinalizeOutputs(ctx context.Context, storageRepo storage.StorageRep
 	return nil
 }
 
-func listChunkOutputs(ctx context.Context, storageRepo storage.StorageRepository, prefixes []string) ([][]string, []map[string]bool, error) {
-	chunkKeys := make([][]string, len(prefixes))
+func listChunkOutputs(ctx context.Context, storageRepo storage.StorageRepository, prefixes []string) ([]map[string]bool, error) {
 	chunkFiles := make([]map[string]bool, len(prefixes))
 
 	for i, prefix := range prefixes {
 		keys, err := storageRepo.ListObjects(ctx, prefix)
 		if err != nil {
-			return nil, nil, fmt.Errorf("list chunk %d outputs: %w: %w", i, types.ErrTransientMedia, err)
+			return nil, fmt.Errorf("list chunk %d outputs: %w: %w", i, types.ErrTransientMedia, err)
 		}
 		files := make(map[string]bool, len(keys))
 		for _, key := range keys {
 			files[path.Base(key)] = true
 		}
-		chunkKeys[i] = keys
 		chunkFiles[i] = files
 	}
-	return chunkKeys, chunkFiles, nil
+	return chunkFiles, nil
 }
 
-func copyPublishAssets(ctx context.Context, storageRepo storage.StorageRepository, manifestKey string, manifest *worker.Manifest, chunkKeys [][]string, publishPrefix string) error {
-	for i, keys := range chunkKeys {
-		chunkDir := fmt.Sprintf("chunk_%03d", i)
-		for _, srcKey := range keys {
-			if path.Ext(srcKey) != ".ts" {
-				continue
-			}
-			dstKey := path.Join(publishPrefix, "chunks", chunkDir, path.Base(srcKey))
-			if err := storageRepo.CopyObject(ctx, srcKey, dstKey); err != nil {
-				return fmt.Errorf("copy chunk %d segment %s: %w: %w", i, path.Base(srcKey),
-					types.ErrTransientMedia, err)
-			}
-		}
+func listAudioOutputs(ctx context.Context, storageRepo storage.StorageRepository, audioPrefix string) (map[string]bool, error) {
+	if audioPrefix == "" {
+		return nil, nil
+	}
+	keys, err := storageRepo.ListObjects(ctx, audioPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list audio outputs: %w: %w", types.ErrTransientMedia, err)
 	}
 
-	preparePrefix := path.Dir(manifestKey)
-	if len(manifest.AudioTracks) > 0 {
-		audioSrcPrefix := path.Join(preparePrefix, "hls", "audio")
-		audioKeys, err := storageRepo.ListObjects(ctx, audioSrcPrefix)
-		if err != nil {
-			return fmt.Errorf("list audio outputs: %w: %w", types.ErrTransientMedia, err)
-		}
-		if len(audioKeys) == 0 {
-			return fmt.Errorf("no audio objects found under %s", audioSrcPrefix)
-		}
-		for _, srcKey := range audioKeys {
-			relPath := strings.TrimPrefix(srcKey, audioSrcPrefix+"/")
-			dstKey := path.Join(publishPrefix, "audio", relPath)
-			if err := storageRepo.CopyObject(ctx, srcKey, dstKey); err != nil {
-				return fmt.Errorf("copy audio object %s: %w: %w", relPath,
-					types.ErrTransientMedia, err)
-			}
-		}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("no audio objects found under %s", audioPrefix)
 	}
 
-	srcThumb := path.Join(preparePrefix, "thumbnail.jpg")
+	files := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		files[path.Base(key)] = true
+	}
+	return files, nil
+}
+
+func copyThumbnail(ctx context.Context, storageRepo storage.StorageRepository, manifestKey, publishPrefix string) error {
+	srcThumb := path.Join(path.Dir(manifestKey), "thumbnail.jpg")
 	dstThumb := path.Join(publishPrefix, "thumbnail.jpg")
 	if err := storageRepo.CopyObject(ctx, srcThumb, dstThumb); err != nil {
 		return fmt.Errorf("copy thumbnail: %w: %w", types.ErrTransientMedia, err)
 	}
-
 	return nil
 }
 
@@ -265,33 +293,47 @@ func newFinalizeHandler(storageRepo storage.StorageRepository, jobRepo *postgres
 			return fmt.Errorf("invalid video duration %.3f for job %s", manifest.Video.Duration, job.ID)
 		}
 
-		prefixes, err := resolveChunkOutputPrefixes(ctx, taskRepo, job.ID, len(manifest.Chunks))
+		prefixes, err := resolveChunkOutputPrefixes(ctx, taskRepo, job, len(manifest.Chunks))
 		if err != nil {
 			return err
 		}
 
-		chunkKeys, chunkFiles, err := listChunkOutputs(ctx, storageRepo, prefixes)
+		audioPrefix, err := resolveAudioPrefix(job.VideoId, job.ID, manifest)
+		if err != nil {
+			return err
+		}
+
+		chunkFiles, err := listChunkOutputs(ctx, storageRepo, prefixes)
+		if err != nil {
+			return err
+		}
+
+		audioFiles, err := listAudioOutputs(ctx, storageRepo, audioPrefix)
 		if err != nil {
 			return err
 		}
 
 		hlsDir := filepath.Join(workDir, "hls")
-		if err := downloadFinalizeOutputs(ctx, storageRepo, hlsDir, *job.ManifestKey, manifest, prefixes); err != nil {
+		if err := downloadFinalizeOutputs(ctx, storageRepo, hlsDir, manifest, prefixes, audioPrefix); err != nil {
 			return err
 		}
 
+		jobHLSRoot := path.Join("hls", job.VideoId, job.ID)
+		publishPrefix := path.Join(jobHLSRoot, "publish", token)
 		result, err := finalize.Run(ctx, &finalize.Input{
-			Manifest:   manifest,
-			HLSDir:     hlsDir,
-			ChunkFiles: chunkFiles,
+			Manifest:      manifest,
+			HLSDir:        hlsDir,
+			ChunkFiles:    chunkFiles,
+			ChunkPrefixes: prefixes,
+			AudioFiles:    audioFiles,
+			PublishPrefix: publishPrefix,
+			JobHLSRoot:    jobHLSRoot,
 		})
 		if err != nil {
 			return fmt.Errorf("stitch playlists: %w", err)
 		}
 
-		publishPrefix := path.Join("hls", job.VideoId, token)
-		if err := copyPublishAssets(ctx, storageRepo, *job.ManifestKey, manifest, chunkKeys,
-			publishPrefix); err != nil {
+		if err := copyThumbnail(ctx, storageRepo, *job.ManifestKey, publishPrefix); err != nil {
 			return err
 		}
 

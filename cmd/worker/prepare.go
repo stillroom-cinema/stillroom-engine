@@ -48,12 +48,29 @@ func newPrepareHandler(
 			return fmt.Errorf("create thumbnail: %w", err)
 		}
 
+		stagedAudioDir := filepath.Join(outputDir, "hls", "audio")
+		localAudioDir := filepath.Join(workDir, "audio")
+		if err := os.Rename(stagedAudioDir, localAudioDir); err != nil {
+			return fmt.Errorf("stage audio directory: %w", err)
+		}
+
+		if err := os.RemoveAll(filepath.Join(outputDir, "hls")); err != nil {
+			return fmt.Errorf("remove empty hls directory: %w", err)
+		}
+
 		prefix := path.Join("intermediate", job.ID, "prepare", token)
+		audioPrefix := path.Join("hls", job.VideoId, job.ID, "prepare", token, "audio")
+
 		manifest.SourceGeneration = job.SourceGeneration
 		for i := range manifest.Chunks {
 			name := filepath.Base(manifest.Chunks[i].InputPath)
 			manifest.Chunks[i].InputPath = path.Join(prefix, "chunks", name)
 		}
+		for i := range manifest.AudioTracks {
+			name := filepath.Base(manifest.AudioTracks[i].PlaylistPath)
+			manifest.AudioTracks[i].ObjectKey = path.Join(audioPrefix, name)
+		}
+
 		manifestPath := filepath.Join(outputDir, "manifest.json")
 		if err := worker.WriteManifest(manifestPath, manifest); err != nil {
 			return fmt.Errorf("write portable manifest: %w", err)
@@ -61,6 +78,12 @@ func newPrepareHandler(
 
 		if err := storageRepo.UploadDirectory(ctx, outputDir, prefix); err != nil {
 			return fmt.Errorf("upload prepare outputs: %w: %w", types.ErrTransientMedia, err)
+		}
+
+		if len(manifest.AudioTracks) > 0 {
+			if err := storageRepo.UploadDirectory(ctx, localAudioDir, audioPrefix); err != nil {
+				return fmt.Errorf("upload prepare audio: %w: %w", types.ErrTransientMedia, err)
+			}
 		}
 
 		return jobRepo.CompletePrepare(ctx, &types.CompleteParentInput{

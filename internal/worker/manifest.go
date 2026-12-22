@@ -35,6 +35,10 @@ type AudioOutput struct {
 	Language     string `json:"language"`
 	IsDefault    bool   `json:"is_default"`
 	PlaylistPath string `json:"playlist_path"`
+	/*
+		Holds the object key path of the generate audio playlist. Eg: hls/{video}/{job}/prepare/{prepareToken}/audio/playlist-{track}.m3u8
+	*/
+	ObjectKey string `json:"object_key"`
 }
 
 func WriteManifest(path string, m *Manifest) error {

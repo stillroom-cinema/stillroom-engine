@@ -64,7 +64,7 @@ func newTranscode(storageRepo storage.StorageRepository, jobRepo *postgres.JobRe
 		if err != nil {
 			return fmt.Errorf("transcode chunk %d: %w", index, err)
 		}
-		prefix := path.Join("intermediate", job.ID, "transcode", fmt.Sprintf("chunk_%03d", index), token)
+		prefix := path.Join("hls", job.VideoId, job.ID, "transcode", token, fmt.Sprintf("chunk_%03d", index))
 		if err := storageRepo.UploadDirectory(ctx, result.OutputDir, prefix); err != nil {
 			return fmt.Errorf("upload chunk %d: %w: %w", index, types.ErrTransientMedia, err)
 		}
