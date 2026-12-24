@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -136,53 +138,79 @@ func Probe(ctx context.Context, inputPath string) (*VideoMetadata, []AudioMetada
 	}, audioMetadata, nil
 }
 
-type probeKeyFramesOutput struct {
-	Frames []struct {
-		BestEffortTimestampTime string `json:"best_effort_timestamp_time"`
-	} `json:"frames"`
+type videoPacket struct {
+	PTS   string `json:"pts_time"`
+	Flags string `json:"flags"`
+}
+
+type probePacketsOutput struct {
+	Packets []videoPacket `json:"packets"`
 }
 
 func ProbeKeyFrames(ctx context.Context, inputPath string) ([]float64, error) {
 	start := time.Now()
-	slog.Info("Starting ProbeKeyFrames", "input", inputPath)
-
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
 		"-select_streams", "v:0",
-		"-skip_frame", "nokey",
-		"-show_frames",
-		"-show_entries", "frame=best_effort_timestamp_time",
+		"-show_packets",
+		"-show_entries", "packet=pts_time,flags",
 		"-of", "json",
 		inputPath,
 	)
 	out, err := cmd.Output()
 	if err != nil {
+		return nil, fmt.Errorf("probe video packets: %w", err)
+	}
+
+	var decoded probePacketsOutput
+	if err := json.Unmarshal(out, &decoded); err != nil {
+		return nil, fmt.Errorf("decode video packets: %w", err)
+	}
+
+	frames, err := filterSplitKeyframes(decoded.Packets)
+	if err != nil {
 		return nil, err
 	}
-
-	var decoded probeKeyFramesOutput
-	if err := json.Unmarshal(out, &decoded); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal ffprobe keyframes: %w", err)
-	}
-
-	frames := make([]float64, 0, len(decoded.Frames))
-	for _, f := range decoded.Frames {
-		if f.BestEffortTimestampTime == "" || f.BestEffortTimestampTime == "N/A" {
-			continue
-		}
-		ts, err := strconv.ParseFloat(f.BestEffortTimestampTime, 64)
-		if err != nil {
-			return nil, err
-		}
-		frames = append(frames, ts)
-	}
-
-	if len(frames) == 0 {
-		return nil, fmt.Errorf("frames not available")
-	}
-
-	slog.Info("Completed ProbeKeyFrames", "input", inputPath, "keyframes", len(frames), "duration", time.Since(start))
+	slog.Info("Completed ProbeKeyFrames",
+		"packets", len(decoded.Packets),
+		"eligible_keyframes", len(frames),
+		"duration", time.Since(start))
 	return frames, nil
+}
+
+func filterSplitKeyframes(packets []videoPacket) ([]float64, error) {
+	if len(packets) == 0 {
+		return nil, fmt.Errorf("no video packets found")
+	}
+
+	var candidates []float64
+	maxPTS := math.Inf(-1)
+	totalKeyframes := 0
+
+	for i, packet := range packets {
+		pts, err := strconv.ParseFloat(packet.PTS, 64)
+		if err != nil || math.IsNaN(pts) || math.IsInf(pts, 0) {
+			return nil, fmt.Errorf("invalid video packet timestamp at index %d: %q", i, packet.PTS)
+		}
+
+		// A later packet would need to appear before or at this cut.
+		for len(candidates) > 0 && pts <= candidates[len(candidates)-1] {
+			candidates = candidates[:len(candidates)-1]
+		}
+
+		if strings.Contains(packet.Flags, "K") {
+			totalKeyframes++
+			if i > 0 && pts > maxPTS && !strings.Contains(packet.Flags, "D") {
+				candidates = append(candidates, pts)
+			}
+		}
+		maxPTS = math.Max(maxPTS, pts)
+	}
+
+	slog.Info("Filtered split keyframes",
+		"total_keyframes", totalKeyframes,
+		"eligible_keyframes", len(candidates))
+	return candidates, nil
 }
 
 type probeChunkOutput struct {

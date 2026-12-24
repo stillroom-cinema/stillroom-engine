@@ -16,6 +16,7 @@ import (
 const (
 	targetChunkDurationSeconds = 9 * 60.0 // 9 minutes (midpoint of 8-10 min sweet spot)
 	maxTargetChunks            = 35
+	maxCutDistanceSeconds      = 60.0
 )
 
 func calculateTargetChunks(durationSeconds float64) int {
@@ -63,10 +64,10 @@ func Run(ctx context.Context, inputPath, workDir, runId string) (*worker.Manifes
 
 	var splitTimes []float64
 	for _, cut := range cuts {
-		var bestDiff = math.MaxFloat64
-		var bestKf = 0.0
+		bestDiff := math.MaxFloat64
+		bestKf := 0.0
 		for _, keyframe := range keyframes {
-			if keyframe <= 0 {
+			if keyframe <= 0 || keyframe >= videoMetadata.Duration {
 				continue
 			}
 			if len(splitTimes) > 0 && keyframe <= splitTimes[len(splitTimes)-1] {
@@ -77,7 +78,7 @@ func Run(ctx context.Context, inputPath, workDir, runId string) (*worker.Manifes
 				bestKf = keyframe
 			}
 		}
-		if bestKf > 0 {
+		if bestKf > 0 && bestDiff <= maxCutDistanceSeconds {
 			splitTimes = append(splitTimes, bestKf)
 		}
 	}
@@ -125,7 +126,9 @@ func Run(ctx context.Context, inputPath, workDir, runId string) (*worker.Manifes
 		expectedRenditions = append(expectedRenditions, p.Name)
 		fmt.Fprintf(hasher, "%s:%dx%d:%s:%s:%s;", p.Name, p.Width, p.Height, p.VideoBitrate, p.MaxRate, p.BufSize)
 	}
-	fmt.Fprintf(hasher, "hls_time=5;copyts=1;offset=1;audio=192k;initial_discontinuity=1")
+	fmt.Fprintf(hasher,
+		"hls_time=5;copyts=1;offset=1;audio=192k;"+
+			"initial_discontinuity=1;split_strategy=pts_safe_v1")
 
 	manifest := &worker.Manifest{
 		RunID:              runId,
@@ -137,9 +140,12 @@ func Run(ctx context.Context, inputPath, workDir, runId string) (*worker.Manifes
 		Chunks:             chunks,
 	}
 
-	if err := worker.WriteManifest(filepath.Join(workDir, "manifest.json"), manifest); err != nil {
+	manifestPath := filepath.Join(workDir, "manifest.json")
+	if err := worker.WriteManifest(manifestPath, manifest); err != nil {
 		return nil, err
 	}
-
+	if _, err := worker.ReadManifest(manifestPath); err != nil {
+		return nil, fmt.Errorf("validate prepared manifest: %w", err)
+	}
 	return manifest, nil
 }
