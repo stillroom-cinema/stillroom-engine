@@ -85,8 +85,16 @@ func ReadManifest(path string) (*Manifest, error) {
 		if chunk.Duration <= 0 || chunk.EndTime <= chunk.StartTime {
 			return nil, fmt.Errorf("invalid duration or timestamps for chunk %d", i)
 		}
-		if i > 0 && math.Abs(chunk.StartTime-manifest.Chunks[i-1].EndTime) > 1e-3 {
-			return nil, fmt.Errorf("gap or overlap between chunk %d (end=%.6f) and chunk %d (start=%.6f)", i-1, manifest.Chunks[i-1].EndTime, i, chunk.StartTime)
+		if i > 0 {
+			const maxBoundaryDiffUs = 5_000
+
+			prevEnd := manifest.Chunks[i-1].EndTime
+			startUS := math.Round(manifest.Chunks[i].StartTime * 1e6)
+			endUS := math.Round(prevEnd * 1e6)
+
+			if math.Abs(startUS-endUS) > maxBoundaryDiffUs {
+				return nil, fmt.Errorf("gap or overlap between chunk %d (end=%.6f) and chunk %d (start=%.6f)", i-1, prevEnd, i, chunk.StartTime)
+			}
 		}
 	}
 
