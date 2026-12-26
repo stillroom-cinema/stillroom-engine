@@ -1,5 +1,7 @@
 # Step 09: CDN & Edge Delivery with CloudFront (Phase 8)
 
+> Historical CloudFront design. The later GCS and Cloudflare delivery architecture is in [Step 22](22_gcs_terraform_and_hardening_roadmap.md).
+
 ## 1. Overview & Objective
 
 In **Step 06** and **Step 07**, we served HLS video streams directly from our object storage (S3 / FloCI):
@@ -15,7 +17,7 @@ While direct storage access works during early development, in a production stre
 3. **Egress Bandwidth Costs**: Direct S3 egress is significantly more expensive than CDN data transfer out (DTO).
 4. **Origin Overload**: The object store acts as a single point of congestion.
 
-In this step, we implement **Phase 8 — CDN** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L619-L649, #L1186-L1200):
+In this step, we implement **Phase 8 — CDN** from [`idea.md`](../idea.md#L619-L649, #L1186-L1200):
 
 ```text
 S3 (Origin) ──> CloudFront (Edge PoPs) ──> Client (Player)
@@ -299,7 +301,7 @@ When the worker (`cmd/worker/main.go` / `internal/media/media.go`) uploads `.m3u
 
 ## 7. Benchmarking & Key Metrics (from idea.md)
 
-As outlined in [`idea.md` Section 12](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L623-L648):
+As outlined in [`idea.md` Section 12](../idea.md#L623-L648):
 
 > _"Experiment with `S3 → Client` versus `S3 → CloudFront → Client`. Measure the differences."_
 

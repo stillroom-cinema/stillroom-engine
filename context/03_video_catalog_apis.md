@@ -2,7 +2,7 @@
 
 ## 1. Overview & Objective
 
-Now that the catalog database schema is defined, the next step is building the **Catalog APIs** (Phase 1 of [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L1054-L1074)).
+Now that the catalog database schema is defined, the next step is building the **Catalog APIs** (Phase 1 of [`idea.md`](../idea.md#L1054-L1074)).
 
 These endpoints allow clients to:
 
@@ -200,7 +200,7 @@ In PostgreSQL, querying a video and its genres can be done via:
 
 ### 3. Pagination & `EXPLAIN ANALYZE`
 
-Start with standard `LIMIT` and `OFFSET`. As outlined in [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L798-L812), we will benchmark and compare this against cursor-based keyset pagination.
+Start with standard `LIMIT` and `OFFSET`. As outlined in [`idea.md`](../idea.md#L798-L812), we will benchmark and compare this against cursor-based keyset pagination.
 
 ### Developer notes
 

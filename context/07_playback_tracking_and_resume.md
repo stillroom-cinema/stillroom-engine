@@ -8,7 +8,7 @@ In **Step 06**, we enabled HLS playback through `GET /v1/videos/{id}/stream`. Ho
 2. **Continue Watching**: A carousel on the homepage showing partially watched videos.
 3. **Completion Tracking**: Marking a video finished once the viewer reaches ~90–95% duration.
 
-This brings us to completing the remaining goals of **Phase 6 — Streaming** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L1151-L1166):
+This brings us to completing the remaining goals of **Phase 6 — Streaming** from [`idea.md`](../idea.md#L1151-L1166):
 
 - **Playback tracking**
 - **Resume playback**

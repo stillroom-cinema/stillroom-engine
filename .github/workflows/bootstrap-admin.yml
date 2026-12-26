@@ -1,0 +1,40 @@
+name: Bootstrap admin
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Bootstrap admin
+    runs-on: ubuntu-latest
+    environment: production
+
+    concurrency:
+      group: db-migration
+      cancel-in-progress: false
+
+    if: github.ref == 'refs/heads/main' && github.actor == 'sudarshana133'
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+
+      - name: Instal deps
+        run: go mod download
+
+      - name: Run admin bootstrap
+        env:
+          DB_URL: ${{ secrets.DB_URL }}
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+
+        run: go run ./cmd/admin bootstrap

@@ -1,6 +1,8 @@
-# Video Engine — Remove Launcher API and migrate to Cloud Run Jobs
+# Step 20 — Video Engine — Remove Launcher API and migrate to Cloud Run Jobs
 
-**Status:** implementation checklist, December 9, 2026. Supersedes the launcher and deferred cloud-runner sections of `postgres-lambda-worker-migration.md`; its database reliability requirements still apply.
+> Historical migration plan and implementation record. The launcher was removed in commit `983a9b3`. [Step 22](22_gcs_terraform_and_hardening_roadmap.md) records infrastructure and recovery work; [Step 23](23_distributed_transcoding.md) replaced job-level worker ownership with task ownership.
+
+**Original plan (December 9, 2026).** This replaced the local launcher described in [Step 17](17_local_worker_launcher.md). The original database reliability requirements were carried forward into Steps 22 and 23.
 
 ## 1. Target architecture
 

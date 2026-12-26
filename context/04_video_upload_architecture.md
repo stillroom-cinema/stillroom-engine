@@ -1,8 +1,10 @@
 # Step 04: Video Upload Architecture & S3 Storage Abstraction (FloCI)
 
+> Original single-upload design. [Step 12](12_multipart_upload_architecture.md) added multipart uploads; [Step 16](16_api_durable_job_creation_and_dispatcher.md) changed post-upload dispatch.
+
 ## 1. Overview & Objective
 
-Now that the video catalog metadata is functioning, we have implemented **Phase 3 — Video Upload Architecture** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L401-L442).
+Now that the video catalog metadata is functioning, we have implemented **Phase 3 — Video Upload Architecture** from [`idea.md`](../idea.md#L401-L442).
 
 ### The Golden Rule of Media Uploads: Control Plane vs. Data Plane
 > Large video files (500MB – 10GB+) must **never** be routed through the Go application server.
@@ -21,7 +23,7 @@ Browser ──(Upload 4GB video)──► Go API ──(Stream 4GB)──► S3 
 
 ### Objectives
 1. [x] Add **FloCI** (`floci/floci:latest`) to `docker-compose.yml` as our local AWS emulator (drop-in S3-compatible service on port `4566`).
-2. [x] Build a storage abstraction interface ([`internal/storage`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/internal/storage)) using the official AWS Go SDK v2 (`aws-sdk-go-v2`).
+2. [x] Build a storage abstraction interface ([`internal/storage`](../internal/storage)) using the official AWS Go SDK v2 (`aws-sdk-go-v2`).
 3. [x] Implement `POST /v1/videos/{id}/upload-url` to generate secure, time-limited presigned PUT URLs.
 4. [x] Implement `POST /v1/videos/{id}/upload-complete` to verify the object exists in FloCI S3 via `HeadObject` and transition video metadata.
 
@@ -90,7 +92,7 @@ For local emulators (FloCI / LocalStack / MinIO), **`UsePathStyle: true`** is ma
 2. [x] Create bucket `videos` in FloCI.
 3. [x] Create migration `000004_add_video_upload_fields` (`raw_file_key`, `file_size_bytes`) and run `make migrate-up`.
 4. [x] Install AWS Go SDK v2 packages.
-5. [x] Update [`internal/config/config.go`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/internal/config/config.go) to load S3 environment variables.
+5. [x] Update [`internal/config/config.go`](../internal/config/config.go) to load S3 environment variables.
 6. [x] Define storage repository interface in `internal/storage/storage.go`.
 7. [x] Implement S3 storage in `internal/storage/s3/s3.go` (with `PresignClient` and `HeadObject`).
 8. [x] Update `VideoRepository` with `GetUploadUrl` and `UpdateVideoStatus`.

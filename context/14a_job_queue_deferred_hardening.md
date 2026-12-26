@@ -1,5 +1,7 @@
 # Step 14a: Deferred Job Queue Hardening (To Revisit After Basic Worker E2E)
 
+> Historical deferred checklist. Some job-level schema proposals were superseded by the task model in [Step 23](23_distributed_transcoding.md). Reassess individual items against current migrations and repository methods.
+
 This file tracks the items from [14_postgres_job_queue_schema_and_repository.md](14_postgres_job_queue_schema_and_repository.md) that were intentionally deferred while building the initial end-to-end Lambda + worker flow.
 
 ---

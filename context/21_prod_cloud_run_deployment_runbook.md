@@ -1,4 +1,6 @@
-# Production Deployment Runbook — Cloud Run Worker & AWS Lambda Dispatcher
+# Step 21 — Production Deployment Runbook — Cloud Run Worker & AWS Lambda Dispatcher
+
+> Historical manual production runbook. Later Terraform and GCS changes are in [Step 22](22_gcs_terraform_and_hardening_roadmap.md). Consult current infrastructure and workflow files before deploying.
 
 Step-by-step checklist to take `video-engine` from local Floci testing to production on **Google Cloud Run Jobs** + **AWS Lambda**.
 
@@ -119,6 +121,6 @@ Allows your AWS Lambda dispatcher to call `RunJob` in GCP using its AWS IAM Exec
   4. `video-worker` claims job, transcodes, uploads to `hls/<videoId>/<executionToken>/...` on Backblaze B2, and marks `COMPLETED`
   5. Playback works via CDN URL.
 - [ ] Set GCP **Budget & Alerts** (note: alerts notify, they do not hard-cap spending).
-- [ ] **Before high-traffic unattended production**, finish the remaining reliability items from [cloud-run-dispatcher-migration.md](cloud-run-dispatcher-migration.md):
+- [ ] **Before high-traffic unattended production**, finish the remaining reliability items from [20_cloud_run_dispatcher_migration.md](20_cloud_run_dispatcher_migration.md):
   - Retryable error classification + exponential backoff + `os.Exit(1)` on worker failure (Phase 4)
   - `RecoverExpiredJobs` + scheduled recovery Lambda via EventBridge Scheduler (Phase 5).

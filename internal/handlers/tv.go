@@ -30,9 +30,9 @@ func (tvh *TvHandler) RegisterRoutes(mux *http.ServeMux, authMiddleware *middlew
 	mux.HandleFunc("GET /v1/series/{id}", tvh.GetTvSeries)
 	mux.HandleFunc("GET /v1/seasons/{id}", tvh.GetTvSeason)
 
-	// Protected routes
-	mux.HandleFunc("POST /v1/series", authMiddleware.RequireAuthFunc(tvh.CreateTvSeries))
-	mux.HandleFunc("POST /v1/series/{id}/seasons", authMiddleware.RequireAuthFunc(tvh.CreateTvShowSeason))
+	// Protected admin routes
+	mux.HandleFunc("POST /v1/series", authMiddleware.RequireAdminFunc(tvh.CreateTvSeries))
+	mux.HandleFunc("POST /v1/series/{id}/seasons", authMiddleware.RequireAdminFunc(tvh.CreateTvShowSeason))
 }
 
 func (tvh *TvHandler) CreateTvSeries(w http.ResponseWriter, r *http.Request) {

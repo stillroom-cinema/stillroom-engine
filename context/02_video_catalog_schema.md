@@ -2,7 +2,7 @@
 
 ## 1. Overview & Objective
 
-With the authentication system and middleware operational, we are now entering **Phase 1 — Video Catalog** as outlined in [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L1054-L1074).
+With the authentication system and middleware operational, we are now entering **Phase 1 — Video Catalog** as outlined in [`idea.md`](../idea.md#L1054-L1074).
 
 The core of any streaming platform is its catalog. Before building listing APIs, search, or pagination benchmarks, we need a robust PostgreSQL schema that models:
 1. **Videos**: Metadata, publication status, duration, release year.
@@ -67,8 +67,8 @@ erDiagram
 ## 4. Migration Files
 
 Migration files implemented:
-- [`migrations/000003_create_catalog_tables.up.sql`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/migrations/000003_create_catalog_tables.up.sql)
-- [`migrations/000003_create_catalog_tables.down.sql`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/migrations/000003_create_catalog_tables.down.sql)
+- [`migrations/000003_create_catalog_tables.up.sql`](../migrations/000003_create_catalog_tables.up.sql)
+- [`migrations/000003_create_catalog_tables.down.sql`](../migrations/000003_create_catalog_tables.down.sql)
 
 ### Up Migration: `migrations/000003_create_catalog_tables.up.sql`
 ```sql
@@ -113,7 +113,7 @@ DROP TABLE IF EXISTS videos;
 
 ---
 
-## 5. Domain Models ([`internal/types/video.go`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/internal/types/video.go))
+## 5. Domain Models ([`internal/types/video.go`](../internal/types/video.go))
 
 Defined domain models with typed enums:
 ```go
@@ -168,4 +168,4 @@ type Video struct {
 ---
 
 ## 7. Status: Complete ✅
-Schema and domain definitions are ready. Next step: **[`Step 03: Video Catalog APIs & Pagination`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/context/03_video_catalog_apis.md)**.
+Schema and domain definitions are ready. Next step: **[`Step 03: Video Catalog APIs & Pagination`](03_video_catalog_apis.md)**.

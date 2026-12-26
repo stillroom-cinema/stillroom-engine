@@ -10,7 +10,7 @@ Hitting PostgreSQL on every home screen render or catalog scroll:
 - Wastes database CPU on identical queries (`JSON_AGG`, `LEFT JOIN` genres).
 - Increases latency for viewers browsing the catalog.
 
-In this step, we enter **Phase 7 — Caching** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L651-L678, #L1168-L1184). We will introduce **Redis** as a distributed, in-memory cache using the **Cache-Aside Pattern**.
+In this step, we enter **Phase 7 — Caching** from [`idea.md`](../idea.md#L651-L678, #L1168-L1184). We will introduce **Redis** as a distributed, in-memory cache using the **Cache-Aside Pattern**.
 
 ---
 

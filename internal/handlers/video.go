@@ -29,17 +29,19 @@ func (vh *VideoHandler) RegisterRoutes(mux *http.ServeMux, authMiddleware *middl
 	mux.HandleFunc("GET /v1/videos", vh.GetVideos)
 	mux.HandleFunc("GET /v1/videos/{id}", vh.GetVideo)
 
-	// protected routes
-	mux.HandleFunc("POST /v1/genres", authMiddleware.RequireAuthFunc(vh.CreateGenre))
-	mux.HandleFunc("POST /v1/videos", authMiddleware.RequireAuthFunc(vh.CreateVideo))
-	mux.HandleFunc("POST /v1/videos/{id}/upload-url", authMiddleware.RequireAuthFunc(vh.GetUploadUrl))
-	mux.HandleFunc("POST /v1/videos/{id}/upload-complete", authMiddleware.RequireAuthFunc(vh.UploadComplete))
+	// protected user routes
 	mux.HandleFunc("GET /v1/videos/{id}/stream", authMiddleware.RequireAuthFunc(vh.GetStreamInfo))
 	mux.HandleFunc("PUT /v1/videos/{id}/progress", authMiddleware.RequireAuthFunc(vh.UpdateVideoProgress))
-	mux.HandleFunc("POST /v1/videos/{id}/upload/initiate", authMiddleware.RequireAuthFunc(vh.InitiateVideoUpload))
-	mux.HandleFunc("POST /v1/videos/{id}/upload/part-urls", authMiddleware.RequireAuthFunc(vh.GetPartUrls))
-	mux.HandleFunc("POST /v1/videos/{id}/upload/complete", authMiddleware.RequireAuthFunc(vh.CompleteMultiPartUpload))
-	mux.HandleFunc("DELETE /v1/videos/{id}/delete", authMiddleware.RequireAuthFunc(vh.DeleteVideo))
+
+	// protected admin routes
+	mux.HandleFunc("POST /v1/genres", authMiddleware.RequireAdminFunc(vh.CreateGenre))
+	mux.HandleFunc("POST /v1/videos", authMiddleware.RequireAdminFunc(vh.CreateVideo))
+	mux.HandleFunc("POST /v1/videos/{id}/upload-url", authMiddleware.RequireAdminFunc(vh.GetUploadUrl))
+	mux.HandleFunc("POST /v1/videos/{id}/upload-complete", authMiddleware.RequireAdminFunc(vh.UploadComplete))
+	mux.HandleFunc("POST /v1/videos/{id}/upload/initiate", authMiddleware.RequireAdminFunc(vh.InitiateVideoUpload))
+	mux.HandleFunc("POST /v1/videos/{id}/upload/part-urls", authMiddleware.RequireAdminFunc(vh.GetPartUrls))
+	mux.HandleFunc("POST /v1/videos/{id}/upload/complete", authMiddleware.RequireAdminFunc(vh.CompleteMultiPartUpload))
+	mux.HandleFunc("DELETE /v1/videos/{id}/delete", authMiddleware.RequireAdminFunc(vh.DeleteVideo))
 }
 
 func (vh *VideoHandler) GetGenres(w http.ResponseWriter, r *http.Request) {

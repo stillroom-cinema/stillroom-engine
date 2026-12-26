@@ -1,5 +1,7 @@
 # Step 10: Production Containerization & AWS Deployment Architecture (Phase 9)
 
+> Original production design. The later Cloud Run and Terraform deployment is described in [Steps 20–22](README.md#3-cloud-execution-infrastructure-and-distributed-processing).
+
 ## 1. Overview & Objective
 
 In **Steps 01 through 09**, we built the core components of our streaming engine:
@@ -11,7 +13,7 @@ In **Steps 01 through 09**, we built the core components of our streaming engine
 
 Currently, we run our backend services directly on the host machine (`go run cmd/api/main.go`, `go run cmd/worker/main.go`) with dependencies in a local Docker Compose setup.
 
-In this step, we enter **Phase 9 — AWS Deployment** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L1202-L1216, #L693-L719). We design the production cloud architecture and containerize our application for cloud deployment:
+In this step, we enter **Phase 9 — AWS Deployment** from [`idea.md`](../idea.md#L1202-L1216, #L693-L719). We design the production cloud architecture and containerize our application for cloud deployment:
 
 ```text
 Go API        ──> AWS ECS Fargate (behind Application Load Balancer)

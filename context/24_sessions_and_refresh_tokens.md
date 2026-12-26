@@ -1,6 +1,8 @@
-# Sessions, Refresh Tokens & Token Rotation
+# Step 24 — Sessions, Refresh Tokens & Token Rotation
 
-> **Status:** Implemented and tested end-to-end (ready for PR).
+> Implemented session and refresh-token changes. [Step 26](26_first_admin_creation_and_rbac.md) builds on this authentication model.
+
+> **Recorded verification:** Implemented and tested end-to-end before merge in commit `e56e1fd`.
 
 ## 1. What Was Built
 

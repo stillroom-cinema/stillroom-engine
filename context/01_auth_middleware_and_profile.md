@@ -1,11 +1,13 @@
 # Step 01: Authentication Middleware & Protected Profile Route
 
+> Foundation. JWT authentication was extended by [Step 24](24_sessions_and_refresh_tokens.md). Administrator authorization is planned in [Step 26](26_first_admin_creation_and_rbac.md).
+
 ## 1. Overview & Objective
 
 In the previous steps, we implemented user registration (`POST /v1/auth/register`) and login (`POST /v1/auth/login`). The login endpoint generates an HMAC-SHA256 JWT access token. 
 
 ### Objectives
-1. [x] Build an **Authentication Middleware** ([`internal/middleware/auth.go`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/internal/middleware/auth.go)) that intercepts HTTP requests, parses the `Authorization: Bearer <token>` header, verifies the JWT signature and expiration, and injects user identity into the request's `context.Context`.
+1. [x] Build an **Authentication Middleware** ([`internal/middleware/auth.go`](../internal/middleware/auth.go)) that intercepts HTTP requests, parses the `Authorization: Bearer <token>` header, verifies the JWT signature and expiration, and injects user identity into the request's `context.Context`.
 2. [x] Implement typed context helpers to safely retrieve authenticated user information without type assertion errors or key collisions.
 3. [x] Build a protected route **`GET /v1/auth/me`** to return the authenticated user's profile and verify the full end-to-end authentication loop.
 

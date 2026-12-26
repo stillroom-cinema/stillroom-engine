@@ -19,6 +19,6 @@ When the user says they wrote code and asks you to check it:
 
 ## 3. Repository Context
 
-- Architecture and step-by-step guides live in `context/` (including `context/14a_job_queue_deferred_hardening.md` for deferred job-queue hardening items and `context/18a_local_lambda_launcher_runbook.md` for the local Floci Lambda → Launcher → Docker Worker runbook).
+- Start with `context/README.md` for the current architecture, chronological reading order, historical guides, and active implementation plans. Numbered chapters live in `context/` and original transition plans are preserved in `context/history/`. Use the current repository source and successor chapters when historical design details differ.
 - Database migrations live in `migrations/`.
-- Go binaries live under `cmd/` (`api`, `worker`, `launcher`, `dispatcher`, `migrate`), and shared packages live under `internal/`.
+- Go binaries live under `cmd/` (`api`, `worker`, `dispatcher`, `recoverer`, `migrate`), and shared packages live under `internal/`.

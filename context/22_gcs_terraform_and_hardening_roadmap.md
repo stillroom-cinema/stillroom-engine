@@ -1,6 +1,8 @@
-# Roadmap: Terraform IaC → GCS (`us-central1`) Migration → Phase 4/5 Hardening
+# Step 22 — Roadmap: Terraform IaC → GCS (`us-central1`) Migration → Phase 4/5 Hardening
 
-## Current Live State & Handoff Context (Dec 14, 2026)
+> Implemented historical infrastructure migration and single-worker recovery record. The single-resolution worker and job-level recovery described here evolved in [Step 23](23_distributed_transcoding.md). Pricing and live-resource settings are historical observations.
+
+## Recorded deployment state (December 14, 2026)
 
 - **GCP Project:** `video-worker-prod-517319` (project number `304393630497`), all regional resources in **`us-central1`**:
   - **GCS Bucket:** `stillroom-files` (`us-central1`, Always Free 5 GB + 100 GB/mo egress, CORS enabled, 3-day auto-delete lifecycle rule).
@@ -13,7 +15,7 @@
   - **Playback CDN:** Cloudflare Worker in `deploy/cdn-worker/` (`stillroom-cdn`, `aws4fetch` SigV4) proxies `/hls/*` from private `stillroom-files` using `cdn-reader` (`roles/storage.objectViewer`) HMAC keys.
 - **AWS Lambda Dispatcher:** `video-worker-dispatcher` (`ap-south-1`, `arm64`, `ENV=production`, `GCP_REGION=us-central1`) authenticates to GCP via `aws-oidc-pool` / `aws-provider` WIF (`build/gcp-wif-config.json`).
 - **Terraform (`infra/`) & CI/CD:** `main.tf`, `variables.tf`, `outputs.tf`, `github-actions.tf`, `cloudrun.tf`, `lambda.tf`, `gcs.tf` with remote state in `gs://stillroom-terraform-state/video-engine/prod` (versioned, `prevent_destroy = true`), deployed automatically on `push` to `main` via `.github/workflows/build-worker.yml` → `.github/workflows/terraform.yml` (`workflow_call`).
-- **Next Session Priorities:**
+- **Priority at that stage:**
   1. Complete **Stage 4** (Phase 4 & 5 reliability: retryable backoff + `os.Exit(1)` in `cmd/worker/main.go`, tail `ffmpeg` error output in `internal/media/ffmpeg.go`, `RecoverExpiredJobs` + `CountEligibleJobs` in `job_repo.go`, partial indexes, and `cmd/recovery` + EventBridge Scheduler).
 
 ---
@@ -41,7 +43,7 @@
 ### 1.3 Move Terraform into GitHub Actions CI/CD
 
 - [x] **Move `terraform.tfstate` off your Mac into a GCS Remote Backend:**
-  - Created `stillroom-terraform-state` (`us-central1`, versioned, `num_newer_versions = 10` lifecycle, `prevent_destroy = true`), added `backend "gcs"` (`prefix = "video-engine/prod"`) in [infra/main.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/main.tf), migrated state, and deleted local `infra/terraform.tfstate*`.
+  - Created `stillroom-terraform-state` (`us-central1`, versioned, `num_newer_versions = 10` lifecycle, `prevent_destroy = true`), added `backend "gcs"` (`prefix = "video-engine/prod"`) in [infra/main.tf](../infra/main.tf), migrated state, and deleted local `infra/terraform.tfstate*`.
 - [x] **Pass `terraform.tfvars` values via GitHub Secrets/Vars:**
   - Passed `TF_VAR_*` environment variables in `.github/workflows/terraform.yml` (`GCP_REGION`, `GCP_ZONE`, `LAMBDA_ROLE_NAME`, `GCS_BUCKET_ORIGINS`, `GCS_TERRAFORM_BUCKET`, `AWS_ACCOUNT_ID`, `PROJECT_ID`, and `image_tag` from `build-worker.yml`).
 - [x] **Grant `github-ci` Terraform permissions & add a workflow:**
@@ -56,7 +58,7 @@
 
 ### 2.1 Provision Bucket & Safety Lifecycle (via Terraform)
 
-- [x] Create GCS bucket (`stillroom-files`, Uniform bucket-level access) with CORS (`ETag`, `Range`, `PUT`/`GET`) and 3-day auto-delete lifecycle rule in [infra/gcs.tf](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/infra/gcs.tf).
+- [x] Create GCS bucket (`stillroom-files`, Uniform bucket-level access) with CORS (`ETag`, `Range`, `PUT`/`GET`) and 3-day auto-delete lifecycle rule in [infra/gcs.tf](../infra/gcs.tf).
 - [x] Grant `video-worker-runtime` `roles/storage.objectAdmin` scoped **only** to `stillroom-files`.
 - [x] Switch `gcp_region` in `infra/terraform.tfvars` from `asia-south1` to **`us-central1`** (bump to `8Gi`–`16Gi` RAM before 3–4 GB movie tests).
 

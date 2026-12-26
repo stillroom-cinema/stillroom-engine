@@ -1,5 +1,7 @@
 # Step 14: PostgreSQL Job Queue Schema & Repository
 
+> Original job-level queue model. Migrations 10–12 and [Step 23](23_distributed_transcoding.md) introduced the current task-level lease and attempt model.
+
 ## 1. Overview & Objective
 
 This step replaces **SQS** as the source of truth for transcoding job state with **PostgreSQL**. Instead of ephemeral queue messages and SQS visibility timeouts, PostgreSQL owns the durable job queue, retry backoff, execution leases, and fencing tokens.

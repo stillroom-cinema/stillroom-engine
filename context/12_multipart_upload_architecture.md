@@ -1,5 +1,7 @@
 # Step 12: Resilient S3 Multipart Upload Architecture
 
+> Original multipart design. Current storage and dispatch changes are in [Step 16](16_api_durable_job_creation_and_dispatcher.md) and [Step 22](22_gcs_terraform_and_hardening_roadmap.md).
+
 ## 1. Overview & Objective
 
 In **Step 04**, we implemented single-PUT presigned URL uploads (`POST /v1/videos/{id}/upload-url`). While this works for short clips and test files (< 100MB), it breaks down severely for full-length movies (1GB – 50GB+):

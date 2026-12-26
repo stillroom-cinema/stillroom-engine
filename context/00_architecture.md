@@ -1,5 +1,7 @@
 # Architecture Flow: HTTP API to PostgreSQL Repository
 
+> Foundation. This chapter describes the original HTTP-to-database architecture. See the [index](README.md) for current system components.
+
 This document explains the end-to-end request flow, layer responsibilities, design patterns, and memory flow used in the `video-engine` Go backend.
 
 ---

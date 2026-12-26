@@ -2,7 +2,7 @@
 
 ## 1. Overview & Objective
 
-Now that the media worker transcodes raw videos into Adaptive Bitrate (ABR) HLS streams in FloCI S3, we enter **Phase 11 — Streaming Architecture** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L574-L617).
+Now that the media worker transcodes raw videos into Adaptive Bitrate (ABR) HLS streams in FloCI S3, we enter **Phase 11 — Streaming Architecture** from [`idea.md`](../idea.md#L574-L617).
 
 ---
 

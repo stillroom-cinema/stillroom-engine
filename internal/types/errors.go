@@ -48,3 +48,9 @@ var (
 	ErrTransientMedia = errors.New("transient media error")
 	ErrPermanentMedia = errors.New("permanent media error")
 )
+
+// Automated admin creation error
+var (
+	ErrAdminAlreadyExists = errors.New("Admin already exists")
+	ErrLastAdmin          = errors.New("last admin")
+)

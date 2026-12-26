@@ -12,6 +12,7 @@ type UserRepository interface {
 	GetUserByEmailOrUsername(ctx context.Context, identifier string) (*types.User, error)
 	GetUserById(ctx context.Context, id string) (*types.UserReponse, error)
 	DeleteUserById(ctx context.Context, id string) error
+	CreateInitialAdmin(ctx context.Context, admin *types.RegisterRequest) error
 }
 
 type SessionRepository interface {

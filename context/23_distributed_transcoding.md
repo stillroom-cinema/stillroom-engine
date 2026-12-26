@@ -1,12 +1,14 @@
-# Stillroom distributed transcoding
+# Step 23 — Stillroom distributed transcoding
 
-**Resume here.** Core FINALIZE integration, local setup (`make setup-local`), `ProbeKeyFrames` JSON parsing, multi-rendition `RESOLUTION` playlists, and `ClaimEligibleTaskGroups` dispatch reservation are implemented, and a 1-hour multi-chunk video completed `PREPARE -> TRANSCODE -> FINALIZE` locally. Next up: confirm UI playback/cleanup on the local run, prove failure recovery (Section 4), move the stack to production (Section 8), and run the 3.5 GB movie benchmarks (Sections 5–7).
+> Implemented distributed pipeline and historical integration/benchmark checklist. The bulk-copy FINALIZE layout below was superseded by [Step 25](25_direct_hls_uploads_and_finalize_hardening.md). Use Step 25 for current HLS keys, and retain the failure and benchmark checks here.
 
-**How to collaborate.** Follow [AGENTS.md](../AGENTS.md). Explain the next small change using the actual file and function names. Give focused Go snippets when the user explicitly asks for code. Let the user apply the changes, then review their diff and run a build when they ask you to check it. Keep the current work on integration. The user deferred new tests and the audio bitrate cleanup.
+**Integration milestone recorded at this stage.** Core FINALIZE integration, local setup (`make setup-local`), `ProbeKeyFrames` JSON parsing, multi-rendition `RESOLUTION` playlists, and `ClaimEligibleTaskGroups` dispatch reservation are implemented, and a 1-hour multi-chunk video completed `PREPARE -> TRANSCODE -> FINALIZE` locally. Next up: confirm UI playback/cleanup on the local run, prove failure recovery (Section 4), move the stack to production (Section 8), and run the 3.5 GB movie benchmarks (Sections 5–7).
+
+**How to collaborate.** Follow [AGENTS.md](../AGENTS.md). Explain the next small change using the actual file and function names. Give focused Go snippets when the user explicitly asks for code. Let the user apply the changes, then review their diff and run a build when they ask you to check it. At this stage, the user deferred new tests and audio bitrate cleanup.
 
 **Goal.** Turn the same 3.5 GB source into playable 720p and 1080p HLS with the original audio choices. The single-worker baseline was 79m 29s. Aim for under 20 minutes, then try 15. No distributed movie timing has been measured.
 
-## 1. Current state
+## 1. Implementation state at the distributed-worker milestone
 
 - [x] **Database.** Migrations 10, 11, and 12 define parent jobs, child tasks, and job dispatch reservation (`last_dispatched_at`). Task rows own their attempts, execution tokens, heartbeats and leases.
 - [x] **Upload and initial launch.** Both paths in `internal/service/video.go` use `created` from `CreateJob` to send an immediate `PREPARE` wake (`dispatchPrepare`) and stamp `MarkJobDispatched`. The dispatcher Lambda event carries the job ID and stage. `cmd/dispatcher/main.go` launches one worker for that event.
@@ -18,7 +20,7 @@
 - [x] **FINALIZE integration.** `cmd/worker/finalize.go` loads the committed manifest, resolves winning chunk `OutputKey` prefixes via `taskRepo.ListTasksByJob`, downloads partial video and audio playlists, runs `finalize.Run`, server-side copies chunk `.ts` files, audio objects, and `thumbnail.jpg` via `storage.StorageRepository` (`ListObjects` / `CopyObject` in `s3` and `gcs`), uploads stitched renditions before `master.m3u8`, commits atomically via `jobRepo.CompleteJob`, and runs best-effort post-commit cache invalidation, `intermediate/<job-id>/{prepare,transcode,finalize}/` cleanup, and `job.SourceObjectKey` deletion.
 - [ ] **Runtime verification.** `go build ./...`, `go vet ./...`, and `make setup-local` pass, and a 1-hour multi-chunk video completed `PREPARE -> TRANSCODE -> FINALIZE` locally. Still pending: confirming UI playback/seek/quality-switching/audio sync and bucket cleanup on that run, plus production Cloud Run/GCS verification (Section 8).
 
-## 2. Write FINALIZE in small steps
+## 2. Original FINALIZE implementation (bulk-copy approach)
 
 ### First change to teach
 
@@ -27,7 +29,7 @@
 
 ### Bucket keys and playlist placement
 
-Current staging keys are:
+The staging keys at this stage were:
 
 ```text
 intermediate/<job-id>/prepare/<prepare-token>/manifest.json
@@ -38,7 +40,7 @@ intermediate/<job-id>/transcode/chunk_000/<transcode-token>/playlist-720p.m3u8
 intermediate/<job-id>/transcode/chunk_000/<transcode-token>/segment-720p-000.ts
 ```
 
-Use this proposed published layout:
+The original published layout was:
 
 ```text
 hls/<video-id>/<finalize-token>/
@@ -146,9 +148,9 @@ ffprobe -v error -select_streams v:0 -skip_frame nokey -show_frames \
 - Total CPU, memory, storage operations and estimated spend —
 - Slowest remaining step and next experiment —
 
-## 8. Move to production
+## 8. Original distributed-worker production rollout checklist
 
-Follow this order so schema, workers, dispatchers, and API never talk across incompatible versions:
+This checklist documents the original rollout order. Reconcile the settings and migration state with Step 25 and the current infrastructure before reusing it.
 
 1. **Drain & pause before cutover**
    - [ ] Confirm no active `PROCESSING` jobs remain in prod Postgres before applying migration 10 (migration 10 drops job-level lease/attempt/token columns from `transcoding_jobs`).

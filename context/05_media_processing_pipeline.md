@@ -1,5 +1,7 @@
 # Step 05: Media Processing Pipeline & HLS Transcoding (FFmpeg + FloCI SQS)
 
+> Historical SQS processing pipeline. The current worker was redesigned in [Steps 14–19](README.md#2-durable-queue-and-launch-architecture), [Step 23](23_distributed_transcoding.md), and [Step 25](25_direct_hls_uploads_and_finalize_hardening.md).
+
 ## Important commands from SQS
 
 - To delete any message from sqs use
@@ -15,7 +17,7 @@ You now have a **production-ready direct media upload service**:
 - Multi-gigabyte videos stream straight to object storage without touching your Go server's RAM or CPU.
 - Uploads are cryptographically authorized and verified with `HeadObject`.
 
-Now we enter **Phase 5 — Media Processing Pipeline** and **Phase 10 — Asynchronous Processing** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L444-L535).
+Now we enter **Phase 5 — Media Processing Pipeline** and **Phase 10 — Asynchronous Processing** from [`idea.md`](../idea.md#L444-L535).
 
 ---
 

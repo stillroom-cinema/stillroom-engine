@@ -85,7 +85,8 @@ func main() {
 	jobRepo := postgres.NewJobRepository(db)
 
 	// Middlewares
-	authMiddleware := middleware.NewAuthMiddleware(cfg.JwtSecret)
+	userRepo := postgres.NewUserRepository(db)
+	authMiddleware := middleware.NewAuthMiddleware(cfg.JwtSecret, userRepo)
 
 	// Health
 	healthService := service.NewHealthService(db, redisClient)
@@ -93,7 +94,6 @@ func main() {
 	healthHandler.RegisterRoutes(mux)
 
 	// Authentication
-	userRepo := postgres.NewUserRepository(db)
 	sessionRepo := postgres.NewSessionRepository(db)
 	authService := service.NewAuthService(userRepo, sessionRepo, cfg.JwtSecret)
 	authHandler := handlers.NewAuthHandler(authService)

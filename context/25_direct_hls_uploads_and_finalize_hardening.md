@@ -1,10 +1,12 @@
-# Stillroom direct HLS uploads and FINALIZE checklist
+# Step 25 — Stillroom direct HLS uploads and FINALIZE checklist
+
+> Implemented direct HLS uploads and FINALIZE optimization. The verification checklist below is retained, along with subsequent PREPARE changes documented at the end.
 
 PREPARE uploads audio playlists and audio segments directly to `hls/`. Each TRANSCODE attempt uploads its video segments and chunk playlists directly to its own `hls/` prefix. FINALIZE reads the committed outputs, stitches the playlists, and copies only `thumbnail.jpg`. It publishes the thumbnail beside `master.m3u8`.
 
-The current worker stages both video and audio under `intermediate/` and copies them during FINALIZE. The 21 December retry spent about 3m 33s before playlist upload after a failed copy for chunk 4. Use the same input and renditions to measure the new FINALIZE time.
+Before this change, the distributed worker staged both video and audio under `intermediate/` and copied them during FINALIZE. The 21 December retry spent about 3m 33s before playlist upload after a failed copy for chunk 4. Use the same input and renditions to measure the new FINALIZE time.
 
-## Target object keys
+## Implemented object key layout
 
 All keys are relative to the bucket root. PREPARE, TRANSCODE, and FINALIZE each use their own task attempt token.
 
@@ -55,3 +57,15 @@ All keys are relative to the bucket root. PREPARE, TRANSCODE, and FINALIZE each 
 - [ ] Compare FINALIZE time and copy counts for the same input and rendition set before and after the change.
 
 Independent cleanup follow-ups include separate post-commit timeouts, bounded GCS deletion concurrency, and a dry-run report for orphan HLS attempts. The direct-upload change can ship without those refactors.
+
+## 6. Subsequent PREPARE and timing fixes (December 23–24, 2026)
+
+After the direct-upload change, PREPARE received additional fixes in commits `435b96f`, `0b8fc31` and `ac55d60`.
+
+- [internal/media/ffmpeg.go](../internal/media/ffmpeg.go) and [internal/media/probe.go](../internal/media/probe.go) were updated to improve chunk preparation and probing.
+- [internal/worker/manifest.go](../internal/worker/manifest.go) was updated to account for chunk timing gap tolerance.
+- [internal/worker/prepare/prepare.go](../internal/worker/prepare/prepare.go) and the probing code were further corrected to improve the PREPARE pipeline.
+
+These changes are present in the repository. The playback, retry, performance and production verification checklist in Section 5 still needs confirmation from actual run results. The Terraform source currently defines seven-day bucket-wide deletion and one-day intermediate deletion. Before keeping permanent movies, review the retention checklist in Section 1.
+
+The next planned application feature is [Step 26](26_first_admin_creation_and_rbac.md).

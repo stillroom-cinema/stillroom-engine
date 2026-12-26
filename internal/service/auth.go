@@ -38,6 +38,7 @@ func (s *AuthService) RegisterUser(ctx context.Context, user *types.User) error 
 	}
 
 	user.Password = string(hashedPassword)
+	user.Role = types.RoleUser
 
 	err = s.userRepo.CreateUser(ctx, user)
 	if err != nil {

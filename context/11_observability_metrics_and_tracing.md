@@ -1,5 +1,7 @@
 # Step 11: Observability, Metrics & Distributed Tracing (Phase 10)
 
+> Original observability design. Structured logging was implemented; consult the current source before assuming metrics and tracing proposals are deployed.
+
 ## 1. Overview & Objective
 
 In **Steps 01 through 10**, we constructed a complete containerized video streaming engine:
@@ -20,7 +22,7 @@ However, as systems evolve into distributed architectures, **unstructured consol
    - _How long are video transcoding jobs waiting in SQS before workers pick them up?_
    - _Are we experiencing an error spike (> 1% HTTP 5xx responses)?_
 
-In this step, we implement **Phase 10 — Observability** from [`idea.md`](file:///Users/sudarshanavsharma/Downloads/coding/video-engine/idea.md#L891-L923, #L1218-L1233):
+In this step, we implement **Phase 10 — Observability** from [`idea.md`](../idea.md#L891-L923, #L1218-L1233):
 
 ```text
 The Three Pillars of Observability:

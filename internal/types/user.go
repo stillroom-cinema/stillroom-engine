@@ -2,6 +2,13 @@ package types
 
 import "time"
 
+type UserRole string
+
+const (
+	RoleUser  UserRole = "USER"
+	RoleAdmin UserRole = "ADMIN"
+)
+
 type User struct {
 	Id        string    `json:"id"`
 	Username  string    `json:"username" validate:"required"`
@@ -9,6 +16,13 @@ type User struct {
 	Password  string    `json:"password" validate:"required,min=8"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Role      UserRole  `json:"role"`
+}
+
+type RegisterRequest struct {
+	Username string `json:"username" validate:"required"`
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required,min=8,max=72"`
 }
 
 type LoginRequest struct {
@@ -22,11 +36,12 @@ type LoginResponse struct {
 }
 
 type UserReponse struct {
-	Id        string `json:"id"`
-	Username  string `json:"username"`
-	Email     string `json:"email"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	Id        string   `json:"id"`
+	Username  string   `json:"username"`
+	Email     string   `json:"email"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
+	Role      UserRole `json:"role"`
 }
 
 type Session struct {

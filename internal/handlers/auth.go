@@ -39,9 +39,9 @@ func (ah *AuthHandler) RegisterRoutes(mux *http.ServeMux, authMiddleware *middle
 }
 
 func (ah *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
-	var user types.User
+	var registerUser types.RegisterRequest
 
-	err := json.NewDecoder(r.Body).Decode(&user)
+	err := json.NewDecoder(r.Body).Decode(&registerUser)
 
 	if errors.Is(err, io.EOF) {
 		response.WriteJson(w, http.StatusBadRequest, response.GeneralError(fmt.Errorf("empty body")))
@@ -54,10 +54,16 @@ func (ah *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// request validation
-	if err := validator.New().Struct(user); err != nil {
+	if err := validator.New().Struct(registerUser); err != nil {
 		validationErrs := err.(validator.ValidationErrors)
 		response.WriteJson(w, http.StatusBadRequest, response.ValidationError(validationErrs))
 		return
+	}
+
+	var user = types.User{
+		Email:    registerUser.Email,
+		Password: registerUser.Password,
+		Username: registerUser.Username,
 	}
 
 	error := ah.authService.RegisterUser(r.Context(), &user)
@@ -141,6 +147,11 @@ func (ah *AuthHandler) DeleteMe(w http.ResponseWriter, r *http.Request) {
 			response.WriteJson(w, http.StatusNotFound, response.GeneralError(fmt.Errorf("user not found")))
 			return
 		}
+		if errors.Is(err, types.ErrLastAdmin) {
+			response.WriteJson(w, http.StatusConflict, response.GeneralError(fmt.Errorf("last admin")))
+			return
+		}
+
 		response.WriteJson(w, http.StatusInternalServerError, response.GeneralError(fmt.Errorf("internal server error")))
 		return
 	}

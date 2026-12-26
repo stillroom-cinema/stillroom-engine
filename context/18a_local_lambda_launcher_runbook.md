@@ -1,4 +1,6 @@
-# Local Runbook: Lambda Dispatcher → Launcher → Docker Worker
+# Step 18a — Local Runbook: Lambda Dispatcher → Launcher → Docker Worker
+
+> Historical runbook for the retired launcher. Current local setup is `make setup-local`, backed by [scripts/setup-local.sh](../scripts/setup-local.sh). See [Step 20](20_cloud_run_dispatcher_migration.md).
 
 Quick reference for building, deploying, and testing the local **Floci Lambda → `cmd/launcher` → `video-engine-worker` container** flow.
 

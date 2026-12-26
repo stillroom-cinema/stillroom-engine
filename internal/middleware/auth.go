@@ -2,12 +2,15 @@ package middleware
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stillroom-cinema/stillroom-engine/internal/repository"
+	"github.com/stillroom-cinema/stillroom-engine/internal/types"
 	"github.com/stillroom-cinema/stillroom-engine/internal/utils/response"
 )
 
@@ -20,11 +23,13 @@ const (
 
 type AuthMiddleware struct {
 	jwtSecret []byte
+	userRepo  repository.UserRepository
 }
 
-func NewAuthMiddleware(secret string) *AuthMiddleware {
+func NewAuthMiddleware(secret string, userRepo repository.UserRepository) *AuthMiddleware {
 	return &AuthMiddleware{
 		jwtSecret: []byte(secret),
+		userRepo:  userRepo,
 	}
 }
 
@@ -91,4 +96,37 @@ func (m *AuthMiddleware) RequireAuthFunc(next http.HandlerFunc) http.HandlerFunc
 func GetUserID(ctx context.Context) (string, bool) {
 	id, ok := ctx.Value(userIDKey).(string)
 	return id, ok
+}
+
+// RequireAdmin verifies the JWT and checks the user's current role in PostgreSQL.
+func (m *AuthMiddleware) RequireAdmin(next http.Handler) http.Handler {
+	return m.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := GetUserID(r.Context())
+		if !ok {
+			response.WriteJson(w, http.StatusUnauthorized, response.GeneralError(errors.New("unauthorized")))
+			return
+		}
+
+		user, err := m.userRepo.GetUserById(r.Context(), userID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				response.WriteJson(w, http.StatusUnauthorized, response.GeneralError(errors.New("unauthorized")))
+				return
+			}
+			response.WriteJson(w, http.StatusInternalServerError, response.GeneralError(errors.New("internal server error")))
+			return
+		}
+
+		if user.Role != types.RoleAdmin {
+			response.WriteJson(w, http.StatusForbidden, response.GeneralError(errors.New("forbidden")))
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	}))
+}
+
+// RequireAdminFunc is an ergonomic helper to protect http.HandlerFunc directly with admin checks.
+func (m *AuthMiddleware) RequireAdminFunc(next http.HandlerFunc) http.HandlerFunc {
+	return m.RequireAdmin(next).ServeHTTP
 }
