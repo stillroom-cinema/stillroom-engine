@@ -10,7 +10,7 @@ jobs:
   bootstrap:
     name: Bootstrap admin
     runs-on: ubuntu-latest
-    environment: production
+    environment: prod
 
     concurrency:
       group: db-migration

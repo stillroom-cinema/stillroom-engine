@@ -42,7 +42,7 @@ resource "google_artifact_registry_repository" "video-engine" {
     action = "DELETE"
 
     condition {
-      older_than = "4d"
+      older_than = "1d"
     }
   }
 

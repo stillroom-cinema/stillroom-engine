@@ -10,7 +10,7 @@
 - **Provisioning service (`internal/service/admin.go`):** `AdminService.BootstrapAdmin` trims `Username`/`Email`, validates with `go-playground/validator/v10`, hashes with bcrypt (`DefaultCost`), and propagates `types.ErrAdminAlreadyExists` and duplicate errors to the CLI.
 - **CLI (`cmd/admin/main.go`):** Env-var-only `admin bootstrap` subcommand (no interactive terminal prompting). Reads `DB_URL`, `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` from the environment (`.env` optional for local runs). Exits `0` on creation or `ErrAdminAlreadyExists`.
 - **RBAC middleware & routes (`internal/middleware/auth.go`, `cmd/api/main.go`, `internal/handlers/video.go`, `internal/handlers/tv.go`):** `RequireAdmin` / `RequireAdminFunc` wrap `RequireAuth` and check the user's current role in PostgreSQL on every admin request (fail closed). `DeleteMe` maps `types.ErrLastAdmin` to HTTP `409 Conflict`.
-- **GitHub Actions (`.github/workflows/bootstrap-admin.yml`):** Manual `workflow_dispatch` job targeting `environment: production`, guarded by `github.ref == 'refs/heads/main' && github.actor == 'sudarshana133'`, sharing the `db-migration` concurrency group with `build-worker.yml`, and using `contents: read`.
+- **GitHub Actions (`.github/workflows/bootstrap-admin.yml`):** Manual `workflow_dispatch` job targeting `environment: prod`, guarded by `github.ref == 'refs/heads/main' && github.actor == 'sudarshana133'`, sharing the `db-migration` concurrency group with `build-worker.yml`, and using `contents: read`.
 
 ## 1. Architecture and rationale
 
