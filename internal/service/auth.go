@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -128,6 +129,7 @@ func (s *AuthService) AuthRefresh(ctx context.Context, input *types.AuthRefreshR
 
 	newRawToken, err := generateRefreshToken()
 	if err != nil {
+		slog.Error("failed to generate token", "error", err)
 		return nil, types.ErrFailedToGetRefreshToken
 	}
 
@@ -136,11 +138,13 @@ func (s *AuthService) AuthRefresh(ctx context.Context, input *types.AuthRefreshR
 
 	session, err := s.sessionRepo.RotateSession(ctx, oldTokenHash, newTokenHash, newExpiresAt)
 	if err != nil {
+		slog.Error("failed to rotate session", "error", err)
 		return nil, err
 	}
 
 	accessToken, err := s.generateAccessToken(session.UserId, session.Id)
 	if err != nil {
+		slog.Error("failed to generate access token", "error", err)
 		return nil, err
 	}
 
