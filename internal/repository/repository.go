@@ -59,6 +59,7 @@ type JobRepository interface {
 	CompletePrepare(ctx context.Context, input *types.CompleteParentInput) error
 	CompleteTranscode(ctx context.Context, input *types.CompleteTranscodeInput) error
 	MarkJobDispatched(ctx context.Context, jobID string, stage types.JobStage) error
+	GetJobs(ctx context.Context) ([]*types.TranscodingJob, error)
 }
 
 type TaskRepository interface {

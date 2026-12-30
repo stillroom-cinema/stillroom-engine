@@ -111,6 +111,11 @@ func main() {
 	tvHandler := handlers.NewTvHandler(tvService)
 	tvHandler.RegisterRoutes(mux, authMiddleware)
 
+	// Jobs
+	jobService := service.NewJobService(jobRepo, logger)
+	jobHandler := handlers.NewJobHandler(jobService)
+	jobHandler.RegisterRoutes(mux, authMiddleware)
+
 	port := cfg.PORT
 
 	server := &http.Server{

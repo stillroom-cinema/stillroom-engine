@@ -679,3 +679,27 @@ func (jbr *JobRepository) MarkJobDispatched(ctx context.Context, jobID string, s
 	_, err = jbr.db.ExecContext(ctx, query, parsedID.String(), stage)
 	return err
 }
+
+func (jbr *JobRepository) GetJobs(ctx context.Context) ([]*types.TranscodingJob, error) {
+	query := `SELECT ` + jobSelectColumns + ` FROM transcoding_jobs ORDER BY created_at DESC`
+
+	var jobs = make([]*types.TranscodingJob, 0)
+	rows, err := jbr.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		job, err := scanTranscodingJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}

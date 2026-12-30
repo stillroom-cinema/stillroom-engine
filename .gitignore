@@ -6,3 +6,4 @@ build
 *.tfstate*
 *.tfvars
 node_modules
+.wrangler
