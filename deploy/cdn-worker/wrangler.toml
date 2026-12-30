@@ -5,3 +5,4 @@ keep_vars = true
 
 [vars]
 BUCKET_NAME = "stillroom-files"
+DIRECT_GCS_PLAYBACK = "true"

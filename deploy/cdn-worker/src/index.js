@@ -1,6 +1,6 @@
 import { AwsClient } from "aws4fetch";
 
-const CORS_HEADERS = {
+const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Range, Content-Type",
@@ -8,18 +8,18 @@ const CORS_HEADERS = {
     "Content-Length, Content-Range, Accept-Ranges, X-Cache",
 };
 
-function respond(response, method, cacheStatus) {
-  const headers = new Headers(response.headers);
+function respond(res, method, status) {
+  const headers = new Headers(res.headers);
 
-  for (const [key, value] of Object.entries(CORS_HEADERS)) {
+  for (const [key, value] of Object.entries(cors)) {
     headers.set(key, value);
   }
 
-  headers.set("X-Cache", cacheStatus);
+  headers.set("X-Cache", status);
 
-  return new Response(method === "HEAD" ? null : response.body, {
-    status: response.status,
-    statusText: response.statusText,
+  return new Response(method === "HEAD" ? null : res.body, {
+    status: res.status,
+    statusText: res.statusText,
     headers,
   });
 }
@@ -32,15 +32,15 @@ export default {
     if (method === "OPTIONS") {
       return new Response(null, {
         status: 204,
-        headers: CORS_HEADERS,
+        headers: cors,
       });
     }
 
-    // Allow only GET and HEAD requests
+    // Allow only GET and HEAD
     if (method !== "GET" && method !== "HEAD") {
       return new Response("Method Not Allowed", {
         status: 405,
-        headers: CORS_HEADERS,
+        headers: cors,
       });
     }
 
@@ -50,105 +50,130 @@ export default {
     if (!url.pathname.startsWith("/hls/")) {
       return new Response("Forbidden", {
         status: 403,
-        headers: CORS_HEADERS,
+        headers: cors,
       });
     }
 
-    // Future viewer authorization should happen before cache lookup.
+    // Add viewer authorization here before serving
+    // cache hits or generating signed URLs.
 
-    const segment = url.pathname.toLowerCase().endsWith(".ts");
+    const segment = /\.ts$/i.test(url.pathname);
+
+    const direct = String(env.DIRECT_GCS_PLAYBACK).toLowerCase() === "true";
 
     const range = method === "GET" ? request.headers.get("Range") : null;
 
-    const cacheKey = new Request(url.href, {
+    const key = new Request(url.href, {
       method: "GET",
     });
 
-    let cacheStatus = "BYPASS";
-
-    // 1. Check Cloudflare edge cache
+    // 1. Check existing Cloudflare edge cache
     if (segment) {
       try {
         const lookup = range
-          ? new Request(cacheKey, {
+          ? new Request(key, {
               headers: { Range: range },
             })
-          : cacheKey;
+          : key;
 
-        const cached = await caches.default.match(lookup);
+        const hit = await caches.default.match(lookup);
 
-        if (
-          cached &&
-          (!range || cached.status === 206 || cached.status === 416)
-        ) {
-          return respond(cached, method, "HIT");
+        if (hit && (!range || hit.status === 206 || hit.status === 416)) {
+          return respond(hit, method, "HIT");
         }
-
-        cacheStatus = "MISS";
-      } catch (error) {
-        console.warn("Cache lookup failed", error.message);
-        cacheStatus = "ERROR";
+      } catch {
+        console.warn("Cache lookup failed");
       }
     }
 
-    // 2. Initialize GCS authentication on cache miss
-    const aws = new AwsClient({
-      accessKeyId: env.GCS_ACCESS_KEY_ID,
-      secretAccessKey: env.GCS_SECRET_ACCESS_KEY,
-      service: "s3",
-      region: "auto",
-    });
+    try {
+      // 2. Initialize GCS authentication
+      const aws = new AwsClient({
+        accessKeyId: env.GCS_ACCESS_KEY_ID,
+        secretAccessKey: env.GCS_SECRET_ACCESS_KEY,
+        service: "s3",
+        region: "auto",
+      });
 
-    const targetUrl = `https://storage.googleapis.com/${env.BUCKET_NAME}${url.pathname}`;
-
-    // 3. Sign the GCS request
-    const signedRequest = await aws.sign(targetUrl, {
-      method,
-      headers: range ? { Range: range } : {},
-    });
-
-    // 4. Fetch object from GCS
-    const upstream = await fetch(signedRequest);
-
-    const headers = new Headers(upstream.headers);
-
-    // 5. Correct MPEG-TS content type
-    if (upstream.ok && segment) {
-      headers.set("Content-Type", "video/mp2t");
-    }
-
-    const response = new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers,
-    });
-
-    // 6. Cache successful, complete, publicly cacheable segments
-    const policy = headers.get("Cache-Control") || "";
-
-    if (
-      segment &&
-      method === "GET" &&
-      !range &&
-      response.status === 200 &&
-      !headers.has("Content-Range") &&
-      !headers.has("Set-Cookie") &&
-      /\bpublic\b/i.test(policy) &&
-      !/\b(private|no-store|no-cache)\b/i.test(policy)
-    ) {
-      // Store in edge cache asynchronously
-      ctx.waitUntil(
-        (async () => {
-          try {
-            await caches.default.put(cacheKey, response.clone());
-          } catch (error) {
-            console.warn("Cache write failed", error.message);
-          }
-        })(),
+      const target = new URL(
+        `https://storage.googleapis.com/${env.BUCKET_NAME}${url.pathname}`,
       );
-    }
 
-    // 7. Return response to the player
-    return respond(response, method, cacheStatus);
+      // 3. Direct GCS playback mode
+      // Redirect uncached segments to GCS
+      if (segment && direct) {
+        target.searchParams.set("X-Amz-Expires", "300");
+
+        const signed = await aws.sign(target.href, {
+          method,
+          aws: {
+            signQuery: true,
+          },
+        });
+
+        return new Response(null, {
+          status: 302,
+          headers: {
+            ...cors,
+            Location: signed.url,
+            "Cache-Control": "private, no-store",
+            "X-Cache": "REDIRECT",
+          },
+        });
+      }
+
+      // 4. Proxy playlists in both modes.
+      // Proxy segment misses when direct mode is disabled.
+      const signed = await aws.sign(target.href, {
+        method,
+        headers: range ? { Range: range } : {},
+      });
+
+      const upstream = await fetch(signed);
+
+      const headers = new Headers(upstream.headers);
+
+      // 5. Correct MPEG-TS content type
+      if (upstream.ok && segment) {
+        headers.set("Content-Type", "video/mp2t");
+      }
+
+      const res = new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      });
+
+      // 6. Cache complete, publicly cacheable segments
+      const policy = headers.get("Cache-Control") || "";
+
+      if (
+        segment &&
+        method === "GET" &&
+        !range &&
+        res.status === 200 &&
+        !headers.has("Content-Range") &&
+        !headers.has("Set-Cookie") &&
+        /\bpublic\b/i.test(policy) &&
+        !/\b(private|no-store|no-cache)\b/i.test(policy)
+      ) {
+        ctx.waitUntil(
+          caches.default.put(key, res.clone()).catch(() => {
+            console.warn("Cache write failed");
+          }),
+        );
+      }
+
+      // 7. Return proxied response
+      return respond(res, method, segment ? "MISS" : "BYPASS");
+    } catch {
+      return new Response("Origin or signing error", {
+        status: 502,
+        headers: {
+          ...cors,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
   },
 };

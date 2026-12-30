@@ -8,10 +8,28 @@ resource "google_storage_bucket" "stillroom-storage" {
     retention_duration_seconds = 0
   }
 
+  # Uploads restricted to trusted application origins
   cors {
     origin          = tolist(var.gcs_bucket_origins)
-    method          = ["GET", "HEAD", "PUT", "POST", "OPTIONS"]
+    method          = ["PUT", "POST"]
     response_header = ["Content-Type", "ETag", "Range", "Accept-Ranges"]
+    max_age_seconds = 3600
+  }
+
+  # Direct HLS playback through signed GCS URLs
+  cors {
+    origin = ["*"]
+    method = ["GET", "HEAD"]
+
+    response_header = [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "Accept-Ranges",
+      "ETag",
+      "Cache-Control"
+    ]
+
     max_age_seconds = 3600
   }
 
