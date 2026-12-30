@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -702,4 +703,116 @@ func (jbr *JobRepository) GetJobs(ctx context.Context) ([]*types.TranscodingJob,
 		return nil, err
 	}
 	return jobs, nil
+}
+
+func (jbr *JobRepository) GetJobWithTasks(ctx context.Context, jobId string) (*types.JobWithTasks, error) {
+	query := `
+		WITH task_payloads AS (
+			SELECT
+				t.id,
+				t.job_id,
+				t.task_type,
+				t.chunk_index,
+				t.created_at,
+				json_build_object(
+					'id', t.id,
+					'job_id', t.job_id,
+					'task_type', t.task_type,
+					'chunk_index', t.chunk_index,
+					'status', t.status,
+					'execution_token', t.execution_token,
+					'attempt_count', t.attempt_count,
+					'max_attempts', t.max_attempts,
+					'worker_id', t.worker_id,
+					'next_retry_at', t.next_retry_at AT TIME ZONE 'UTC',
+					'last_error', t.last_error,
+					'lease_expires_at', t.lease_expires_at AT TIME ZONE 'UTC',
+					'heartbeat_at', t.heartbeat_at AT TIME ZONE 'UTC',
+					'output_key', t.output_key,
+					'created_at', t.created_at AT TIME ZONE 'UTC',
+					'updated_at', t.updated_at AT TIME ZONE 'UTC',
+					'started_at', t.started_at AT TIME ZONE 'UTC',
+					'finished_at', t.finished_at AT TIME ZONE 'UTC'
+				) AS payload
+			FROM transcoding_tasks t
+			WHERE t.job_id = $1
+		)
+		SELECT
+			j.id, j.video_id, j.source_generation, j.source_object_key,
+			j.status, j.created_at, j.updated_at, j.result_manifest_key,
+			j.result_thumbnail_key, j.started_at, j.finished_at, j.stage,
+			j.manifest_key, j.total_chunks, j.last_dispatched_at,
+			COALESCE(
+				JSON_AGG(t.payload ORDER BY t.chunk_index ASC NULLS LAST, t.created_at ASC)
+					FILTER (WHERE t.id IS NOT NULL AND t.task_type = 'PREPARE'),
+				'[]'::json
+			) AS prepare_tasks,
+			COALESCE(
+				JSON_AGG(t.payload ORDER BY t.chunk_index ASC NULLS LAST, t.created_at ASC)
+					FILTER (WHERE t.id IS NOT NULL AND t.task_type = 'TRANSCODE'),
+				'[]'::json
+			) AS transcode_tasks,
+			COALESCE(
+				JSON_AGG(t.payload ORDER BY t.chunk_index ASC NULLS LAST, t.created_at ASC)
+					FILTER (WHERE t.id IS NOT NULL AND t.task_type = 'FINALIZE'),
+				'[]'::json
+			) AS finalize_tasks
+		FROM transcoding_jobs j
+		LEFT JOIN task_payloads t ON t.job_id = j.id
+		WHERE j.id = $1
+		GROUP BY j.id
+	`
+
+	var res types.JobWithTasks
+	var prepareJSON, transcodeJSON, finalizeJSON []byte
+
+	err := jbr.db.QueryRowContext(ctx, query, jobId).Scan(
+		&res.ID,
+		&res.VideoId,
+		&res.SourceGeneration,
+		&res.SourceObjectKey,
+		&res.Status,
+		&res.CreatedAt,
+		&res.UpdatedAt,
+		&res.ResultManifestKey,
+		&res.ResultThumbnailKey,
+		&res.StartedAt,
+		&res.FinishedAt,
+		&res.Stage,
+		&res.ManifestKey,
+		&res.TotalChunks,
+		&res.LastDispatchedAt,
+		&prepareJSON,
+		&transcodeJSON,
+		&finalizeJSON,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, types.ErrJobNotFound
+		}
+		return nil, err
+	}
+
+	res.Tasks = types.GroupedJobTasks{
+		Prepare:   make([]*types.TranscodingTask, 0),
+		Transcode: make([]*types.TranscodingTask, 0),
+		Finalize:  make([]*types.TranscodingTask, 0),
+	}
+	if len(prepareJSON) > 0 {
+		if err := json.Unmarshal(prepareJSON, &res.Tasks.Prepare); err != nil {
+			return nil, err
+		}
+	}
+	if len(transcodeJSON) > 0 {
+		if err := json.Unmarshal(transcodeJSON, &res.Tasks.Transcode); err != nil {
+			return nil, err
+		}
+	}
+	if len(finalizeJSON) > 0 {
+		if err := json.Unmarshal(finalizeJSON, &res.Tasks.Finalize); err != nil {
+			return nil, err
+		}
+	}
+
+	return &res, nil
 }

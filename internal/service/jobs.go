@@ -28,3 +28,12 @@ func (jbs *JobService) GetJobs(ctx context.Context) ([]*types.TranscodingJob, er
 	}
 	return jobs, nil
 }
+
+func (jbs *JobService) GetJobWithTasks(ctx context.Context, jobId string) (*types.JobWithTasks, error) {
+	job, err := jbs.jobRepo.GetJobWithTasks(ctx, jobId)
+	if err != nil {
+		jbs.logger.Error("failed to get job with tasks", "job_id", jobId, "error", err)
+		return nil, err
+	}
+	return job, nil
+}

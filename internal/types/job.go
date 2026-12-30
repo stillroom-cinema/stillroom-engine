@@ -1,6 +1,8 @@
 package types
 
-import "time"
+import (
+	"time"
+)
 
 type JobStatus string
 
@@ -36,6 +38,17 @@ type TranscodingJob struct {
 	ManifestKey        *string    `json:"manifest_key"`
 	TotalChunks        *int       `json:"total_chunks"`
 	LastDispatchedAt   *time.Time `json:"last_dispatched_at"`
+}
+
+type GroupedJobTasks struct {
+	Prepare   []*TranscodingTask `json:"prepare"`
+	Transcode []*TranscodingTask `json:"transcode"`
+	Finalize  []*TranscodingTask `json:"finalize"`
+}
+
+type JobWithTasks struct {
+	TranscodingJob
+	Tasks GroupedJobTasks `json:"tasks"`
 }
 
 type CreateJobInput struct {
