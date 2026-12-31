@@ -55,6 +55,10 @@ type CreateGenre struct {
 	Slug string `json:"slug" validate:"required"`
 }
 
+type UpdateGenre struct {
+	Name string `json:"name" validate:"required"`
+}
+
 type CreateVideoRequest struct {
 	Title           string    `json:"title" validate:"required"`
 	Description     string    `json:"description" validate:"required"`

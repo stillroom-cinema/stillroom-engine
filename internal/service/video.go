@@ -63,6 +63,39 @@ func (vs *VideoService) CreateGenre(ctx context.Context, newGenre *types.CreateG
 	return genre, nil
 }
 
+func (vs *VideoService) UpdateGenre(ctx context.Context, id string, req *types.UpdateGenre) (*types.Genre, error) {
+	genre, err := vs.videoRepo.UpdateGenre(ctx, id, req)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := vs.cache.Delete(ctx, string(constants.GenresCacheKey)); err != nil {
+		slog.Error("Failed to invalidate genres cache", "err", err)
+	}
+
+	if err := vs.cache.Delete(ctx, string(constants.VideosCacheKey)); err != nil {
+		slog.Error("Failed to invalidate videos cache", "err", err)
+	}
+
+	return genre, nil
+}
+
+func (vs *VideoService) DeleteGenre(ctx context.Context, id string) error {
+	if err := vs.videoRepo.DeleteGenre(ctx, id); err != nil {
+		return err
+	}
+
+	if err := vs.cache.Delete(ctx, string(constants.GenresCacheKey)); err != nil {
+		slog.Error("Failed to invalidate genres cache", "err", err)
+	}
+
+	if err := vs.cache.Delete(ctx, string(constants.VideosCacheKey)); err != nil {
+		slog.Error("Failed to invalidate videos cache", "err", err)
+	}
+
+	return nil
+}
+
 func (vs *VideoService) CreateVideo(ctx context.Context, newVideo *types.CreateVideoRequest) (*types.VideoResponse, error) {
 	if newVideo.VideoType == "" && newVideo.SeasonId == nil {
 		newVideo.VideoType = "movie"

@@ -175,24 +175,23 @@ ensure_bucket() {
     s3)
       if run_floci_aws "$s3_endpoint" "$s3_key" "$s3_secret" "$region" \
         s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
-        log "S3 bucket '$bucket' already exists"
-        return 0
-      fi
-
-      log "Creating S3 bucket '$bucket' with CORS for http://localhost:3000"
-      if [[ "$region" == "us-east-1" ]]; then
-        run_floci_aws "$s3_endpoint" "$s3_key" "$s3_secret" "$region" \
-          s3api create-bucket --bucket "$bucket" >/dev/null
+        log "S3 bucket '$bucket' already exists; updating CORS for http://localhost:3000 and http://localhost:3001"
       else
-        run_floci_aws "$s3_endpoint" "$s3_key" "$s3_secret" "$region" \
-          s3api create-bucket --bucket "$bucket" \
-          --create-bucket-configuration "LocationConstraint=$region" >/dev/null
+        log "Creating S3 bucket '$bucket' with CORS for http://localhost:3000 and http://localhost:3001"
+        if [[ "$region" == "us-east-1" ]]; then
+          run_floci_aws "$s3_endpoint" "$s3_key" "$s3_secret" "$region" \
+            s3api create-bucket --bucket "$bucket" >/dev/null
+        else
+          run_floci_aws "$s3_endpoint" "$s3_key" "$s3_secret" "$region" \
+            s3api create-bucket --bucket "$bucket" \
+            --create-bucket-configuration "LocationConstraint=$region" >/dev/null
+        fi
       fi
 
       jq -n '{
         CORSRules: [
           {
-            AllowedOrigins: ["http://localhost:3000"],
+            AllowedOrigins: ["http://localhost:3000", "http://localhost:3001"],
             AllowedMethods: ["GET", "HEAD", "PUT", "POST", "DELETE"],
             AllowedHeaders: ["*"],
             ExposeHeaders: ["ETag", "Content-Length", "Content-Range", "Accept-Ranges"],
@@ -207,15 +206,14 @@ ensure_bucket() {
     gcs)
       require_cmd gcloud
       if gcloud storage buckets describe "gs://$bucket" >/dev/null 2>&1; then
-        log "GCS bucket '$bucket' already exists"
-        return 0
+        log "GCS bucket '$bucket' already exists; updating CORS for http://localhost:3000 and http://localhost:3001"
+      else
+        log "Creating GCS bucket '$bucket' with CORS for http://localhost:3000 and http://localhost:3001"
+        gcloud storage buckets create "gs://$bucket" --location="$gcp_region" >/dev/null
       fi
 
-      log "Creating GCS bucket '$bucket' with CORS for http://localhost:3000"
-      gcloud storage buckets create "gs://$bucket" --location="$gcp_region" >/dev/null
-
       jq -n '[{
-        origin: ["http://localhost:3000"],
+        origin: ["http://localhost:3000", "http://localhost:3001"],
         method: ["GET", "HEAD", "PUT", "POST", "OPTIONS"],
         responseHeader: ["Content-Type", "ETag", "Range", "Accept-Ranges"],
         maxAgeSeconds: 3600

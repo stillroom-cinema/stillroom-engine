@@ -80,6 +80,55 @@ func (vh *VideoRepository) CreateGenre(ctx context.Context, newGenre *types.Crea
 	return &genre, nil
 }
 
+func (vh *VideoRepository) UpdateGenre(ctx context.Context, id string, req *types.UpdateGenre) (*types.Genre, error) {
+	query := `
+		UPDATE genres
+		SET name = $1, updated_at = NOW()
+		WHERE id = $2
+		RETURNING id, name, slug, created_at, updated_at
+	`
+
+	var genre types.Genre
+	err := vh.db.QueryRowContext(ctx, query, req.Name, id).Scan(&genre.ID, &genre.Name, &genre.Slug, &genre.CreatedAt, &genre.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, types.ErrGenreNotFound
+		}
+
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "genres_name_key" {
+			return nil, types.ErrDuplicateName
+		}
+
+		return nil, err
+	}
+
+	return &genre, nil
+}
+
+func (vh *VideoRepository) DeleteGenre(ctx context.Context, id string) error {
+	query := `
+		DELETE FROM genres
+		WHERE id = $1
+	`
+
+	result, err := vh.db.ExecContext(ctx, query, id)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+
+	if rowsAffected == 0 {
+		return types.ErrGenreNotFound
+	}
+
+	return nil
+}
+
 func (vh *VideoRepository) CreateVideo(ctx context.Context, newVideo *types.CreateVideoRequest) (*types.VideoResponse, error) {
 	// Start db transaction
 	tx, err := vh.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -157,7 +206,7 @@ func (vh *VideoRepository) GetVideos(ctx context.Context) ([]*types.VideoRespons
 	if err != nil {
 		return nil, err
 	}
-	var videos []*types.VideoResponse
+	var videos = make([]*types.VideoResponse, 0)
 	defer rows.Close()
 
 	for rows.Next() {

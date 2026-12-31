@@ -46,7 +46,7 @@ func (tv *TvRepository) GetTvShows(ctx context.Context) ([]*types.TvShow, error)
 	}
 	defer rows.Close()
 
-	var tvShows []*types.TvShow
+	var tvShows = make([]*types.TvShow, 0)
 
 	for rows.Next() {
 		var tvShow types.TvShow

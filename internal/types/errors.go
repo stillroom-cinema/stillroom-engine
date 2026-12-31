@@ -19,7 +19,8 @@ var (
 )
 
 var (
-	ErrInvalidGenre = errors.New("invalid genre")
+	ErrInvalidGenre  = errors.New("invalid genre")
+	ErrGenreNotFound = errors.New("genre not found")
 )
 
 var (

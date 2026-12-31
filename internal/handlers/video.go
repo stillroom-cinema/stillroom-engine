@@ -35,6 +35,8 @@ func (vh *VideoHandler) RegisterRoutes(mux *http.ServeMux, authMiddleware *middl
 
 	// protected admin routes
 	mux.HandleFunc("POST /v1/genres", authMiddleware.RequireAdminFunc(vh.CreateGenre))
+	mux.HandleFunc("PATCH /v1/genres/{id}", authMiddleware.RequireAdminFunc(vh.UpdateGenre))
+	mux.HandleFunc("DELETE /v1/genres/{id}", authMiddleware.RequireAdminFunc(vh.DeleteGenre))
 	mux.HandleFunc("POST /v1/videos", authMiddleware.RequireAdminFunc(vh.CreateVideo))
 	mux.HandleFunc("POST /v1/videos/{id}/upload-url", authMiddleware.RequireAdminFunc(vh.GetUploadUrl))
 	mux.HandleFunc("POST /v1/videos/{id}/upload-complete", authMiddleware.RequireAdminFunc(vh.UploadComplete))
@@ -87,6 +89,68 @@ func (vh *VideoHandler) CreateGenre(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.WriteJson(w, http.StatusCreated, genre)
+}
+
+func (vh *VideoHandler) UpdateGenre(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		response.WriteJson(w, http.StatusBadRequest, response.GeneralError(fmt.Errorf("id is required")))
+		return
+	}
+
+	var req types.UpdateGenre
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if errors.Is(err, io.EOF) {
+		response.WriteJson(w, http.StatusBadRequest, response.GeneralError(fmt.Errorf("empty body")))
+		return
+	}
+	if err != nil {
+		response.WriteJson(w, http.StatusBadRequest, response.GeneralError(err))
+		return
+	}
+
+	if err := validator.New().Struct(req); err != nil {
+		validationErrs := err.(validator.ValidationErrors)
+		response.WriteJson(w, http.StatusBadRequest, response.ValidationError(validationErrs))
+		return
+	}
+
+	genre, err := vh.videoService.UpdateGenre(r.Context(), id, &req)
+	if err != nil {
+		if errors.Is(err, types.ErrGenreNotFound) {
+			response.WriteJson(w, http.StatusNotFound, response.GeneralError(err))
+			return
+		}
+		if errors.Is(err, types.ErrDuplicateName) {
+			response.WriteJson(w, http.StatusConflict, response.GeneralError(err))
+			return
+		}
+		response.WriteJson(w, http.StatusInternalServerError, response.GeneralError(err))
+		return
+	}
+
+	response.WriteJson(w, http.StatusOK, genre)
+}
+
+func (vh *VideoHandler) DeleteGenre(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		response.WriteJson(w, http.StatusBadRequest, response.GeneralError(fmt.Errorf("id is required")))
+		return
+	}
+
+	if err := vh.videoService.DeleteGenre(r.Context(), id); err != nil {
+		if errors.Is(err, types.ErrGenreNotFound) {
+			response.WriteJson(w, http.StatusNotFound, response.GeneralError(err))
+			return
+		}
+		response.WriteJson(w, http.StatusInternalServerError, response.GeneralError(err))
+		return
+	}
+
+	response.WriteJson(w, http.StatusOK, map[string]string{
+		"message": "genre deleted",
+	})
 }
 
 func (vh *VideoHandler) CreateVideo(w http.ResponseWriter, r *http.Request) {

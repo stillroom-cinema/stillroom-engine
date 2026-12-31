@@ -25,6 +25,8 @@ type SessionRepository interface {
 type VideoRepository interface {
 	GetGenres(ctx context.Context) ([]*types.Genre, error)
 	CreateGenre(ctx context.Context, newGenre *types.CreateGenre) (*types.Genre, error)
+	UpdateGenre(ctx context.Context, id string, req *types.UpdateGenre) (*types.Genre, error)
+	DeleteGenre(ctx context.Context, id string) error
 	CreateVideo(ctx context.Context, newVideo *types.CreateVideoRequest) (*types.VideoResponse, error)
 	GetVideos(ctx context.Context) ([]*types.VideoResponse, error)
 	GetVideoByID(ctx context.Context, id string) (*types.VideoResponse, error)
